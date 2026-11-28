@@ -53,7 +53,7 @@ func (s *fakeStatsService) GetSysStats(ctx context.Context, _ *statsCommand.SysS
 	return &statsCommand.SysStatsResponse{}, nil
 }
 
-func newFakeCoreXray(t *testing.T, stats *fakeStatsService) *Xray {
+func newFakeCoreXray(t *testing.T, stats statsCommand.StatsServiceServer) *Xray {
 	t.Helper()
 
 	dir := t.TempDir()
