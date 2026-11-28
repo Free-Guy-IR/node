@@ -32,6 +32,7 @@ type Xray struct {
 	syncHolder  *userSync
 	stuckGrace  time.Duration
 	shutDown    bool
+	drainMu     sync.Mutex
 	restartCore func(*Config) error
 	readyPoll   time.Duration
 
@@ -220,12 +221,12 @@ func (x *Xray) restartLocked(ctx context.Context) error {
 }
 
 func (x *Xray) restartCoreWithConfig(config *Config) error {
+	x.carryUnreadCounters()
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.shutDown {
 		return errShutDown
 	}
-	x.carryUnreadCounters()
 	if x.restartCore != nil {
 		return x.restartCore(config)
 	}
@@ -244,6 +245,12 @@ func (x *Xray) coreAnswers(ctx context.Context) bool {
 }
 
 func (x *Xray) carryUnreadCounters() {
+	x.drainMu.Lock()
+	defer x.drainMu.Unlock()
+	x.drainUnreadCounters()
+}
+
+func (x *Xray) drainUnreadCounters() {
 	if x.handler == nil || !x.coreRunning() {
 		return
 	}
@@ -287,12 +294,14 @@ func (x *Xray) Shutdown() {
 	// Cancel context first to stop health checks and other goroutines
 	x.cancelFunc()
 
-	x.carryUnreadCounters()
+	x.drainMu.Lock()
+	x.drainUnreadCounters()
 	// Stop core (this now waits for process termination)
 	if x.core != nil {
 		x.core.Stop()
 		x.core.CloseLogs()
 	}
+	x.drainMu.Unlock()
 
 	// Close API handler
 	if x.handler != nil {
