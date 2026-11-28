@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -326,4 +327,45 @@ func TestAUserSyncWhoseHotReloadFailsRestartsAndKeepsTheUnreadTraffic(t *testing
 	if billed := waitForSingBoxUserBytes(t, sb, "3.carol", carolMoved); billed != carolMoved {
 		t.Errorf("carol, added by the fallback restart, moved %d bytes and was billed %d", carolMoved, billed)
 	}
+}
+
+func TestTrafficCountedWhileASingBoxRestartWaitsForItsLockIsBilled(t *testing.T) {
+	aliceID := uuid.New()
+	sb, port := startVlessSingBox(t, vlessSingBoxUser("1.alice", aliceID))
+
+	first := vlessDownload(t, port, aliceID, 16<<20)
+	waitForSingBoxUserBytes(t, sb, "1.alice", first)
+	pid := singBoxPID(sb)
+	config := sb.activeConfig()
+
+	sb.mu.RLock()
+	release := sync.OnceFunc(sb.mu.RUnlock)
+	defer release()
+	restarted := make(chan error, 1)
+	go func() { restarted <- sb.restartCoreWithConfig(config) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for withPrefix(rawSingBoxCounters(t, sb), "user>>>")["1.alice>>>traffic>>>downlink"] != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the restart never drained the core while a reader held the lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	second := vlessDownload(t, port, aliceID, 8<<20)
+	deadline = time.Now().Add(10 * time.Second)
+	for withPrefix(rawSingBoxCounters(t, sb), "user>>>")["1.alice>>>traffic>>>downlink"] != second {
+		if time.Now().After(deadline) {
+			t.Fatal("the core never counted the traffic that followed the drain")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	release()
+	if err := <-restarted; err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if singBoxPID(sb) == pid {
+		t.Fatalf("the restart kept pid %d", pid)
+	}
+	waitForSingBoxAPI(t, sb)
+	expectSingBoxCounters(t, "users billed after the restart", billedSingBoxCounters(t, sb, common.StatType_UsersStat), map[string]int64{"1.alice>>>traffic>>>downlink": first + second})
 }
