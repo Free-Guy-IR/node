@@ -142,11 +142,14 @@ func (s *SingBox) Restart() error {
 }
 
 func (s *SingBox) restartCoreWithConfig(cfg *Config) error {
-	s.carryUnreadCounters()
+	answered := s.carryUnreadCounters()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.shutDown {
 		return errShutDown
+	}
+	if answered {
+		s.carryUnreadCounters()
 	}
 	return s.core.Restart(cfg)
 }
