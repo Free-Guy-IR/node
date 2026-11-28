@@ -45,7 +45,19 @@ func (x *XrayHandler) QueryStats(ctx context.Context, pattern string, reset bool
 		return nil, err
 	}
 
+	resp.Stat = x.carry.merge(pattern, resp.GetStat(), reset)
 	return resp, nil
+}
+
+func (x *XrayHandler) CarryUnreadCounters(ctx context.Context) error {
+	client := *x.StatsServiceClient
+	resp, err := client.QueryStats(ctx, &command.QueryStatsRequest{Pattern: "", Reset_: true})
+	if err != nil {
+		return err
+	}
+
+	x.carry.keep(resp.GetStat())
+	return nil
 }
 
 func (x *XrayHandler) GetUserOnlineStats(ctx context.Context, email string) (*common.OnlineStatResponse, error) {

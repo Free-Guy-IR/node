@@ -48,6 +48,7 @@ const (
 	restartReadyTimeout = 30 * time.Second
 	restoreReadyTimeout = 30 * time.Second
 	healthProbeTimeout  = 3 * time.Second
+	counterCarryTimeout = 5 * time.Second
 )
 
 func (x *Xray) fullSyncReadyLimit() time.Duration {
@@ -224,6 +225,7 @@ func (x *Xray) restartCoreWithConfig(config *Config) error {
 	if x.shutDown {
 		return errShutDown
 	}
+	x.carryUnreadCounters()
 	if x.restartCore != nil {
 		return x.restartCore(config)
 	}
@@ -231,6 +233,25 @@ func (x *Xray) restartCoreWithConfig(config *Config) error {
 		return err
 	}
 	return nil
+}
+
+func (x *Xray) coreRunning() bool {
+	return x.core != nil && x.core.Started()
+}
+
+func (x *Xray) coreAnswers(ctx context.Context) bool {
+	return x.handler != nil && x.coreRunning() && x.probe(ctx) == nil
+}
+
+func (x *Xray) carryUnreadCounters() {
+	if x.handler == nil || !x.coreRunning() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), counterCarryTimeout)
+	defer cancel()
+	if err := x.handler.CarryUnreadCounters(ctx); err != nil {
+		log.Printf("the unread traffic counters could not be read before the xray restart and are lost with the old core: %v", err)
+	}
 }
 
 func (x *Xray) setConfig(config *Config) {

@@ -486,6 +486,36 @@ func (i *Inbound) removeUser(email string) {
 	}
 }
 
+func (c *Config) servesSameUsers(next *Config) bool {
+	if len(c.InboundConfigs) != len(next.InboundConfigs) {
+		return false
+	}
+	for index, inbound := range c.InboundConfigs {
+		if !inbound.servesSameUsers(next.InboundConfigs[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (i *Inbound) servesSameUsers(next *Inbound) bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	next.mu.RLock()
+	defer next.mu.RUnlock()
+
+	if i.Tag != next.Tag || i.exclude != next.exclude || len(i.unsettled) != 0 || len(i.clients) != len(next.clients) {
+		return false
+	}
+	for email, account := range i.clients {
+		held, ok := next.clients[email]
+		if !ok || !reflect.DeepEqual(account, held) {
+			return false
+		}
+	}
+	return true
+}
+
 func (i *Inbound) accountsByEmailLocked() []api.Account {
 	emails := slices.Sorted(maps.Keys(i.clients))
 	accounts := make([]api.Account, 0, len(emails))

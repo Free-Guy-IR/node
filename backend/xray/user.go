@@ -514,6 +514,10 @@ func (x *Xray) SyncUsers(ctx context.Context, users []*common.User) error {
 	}
 
 	rejections := candidate.syncUsers(users)
+	if x.config.servesSameUsers(candidate) && x.coreAnswers(ctx) {
+		x.setConfig(candidate)
+		return x.reportRejections(rejections.Join(nil))
+	}
 	return x.reportRejections(rejections.Join(x.applyConfigWithRestart(ctx, candidate)))
 }
 

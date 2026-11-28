@@ -20,6 +20,7 @@ type XrayHandler struct {
 	RoutingServiceClient *routingService.RoutingServiceClient
 	GrpcClient           *grpc.ClientConn
 	revokeUnsupported    atomic.Bool
+	carry                counterCarry
 }
 
 const maxGRPCMessageSize = 64 * 1024 * 1024 // 64MB
