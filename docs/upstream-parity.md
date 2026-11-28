@@ -64,6 +64,10 @@ upstream heads listed in [State on 2026-11-02](#state-on-2026-11-02); the older 
 | `68e84193ace5216cbe8faf572fa3533402005cb2` | deps: gopsutil 4.26.9 to 4.26.10 (#121) | released in v0.5.7 (`739eab9`, 2026-11-03); ported the same day, after the release, by `62059d0a`, which carries its `Upstream:` line; `go.mod` requires gopsutil v4.26.10 and purego v0.11.2. Held like #122 until then |
 | `ebb0d02944bdf4f7166819d31466a224f0daf7e2` | fix(wireguard): fix apparmor permission denied in e2e tests | on upstream `dev` only, in no tag (2026-11-02). Superseded, waived: the fork fixed the same failure in `b8679894` four days earlier; the AppArmor-unloading half is not taken. See [State on 2026-11-02](#state-on-2026-11-02) |
 | `25a8d740514256a1e109b10360fbc53cb80e9148` | feat: apply routing and outbound changes without restarting xray (#105) | released in v0.5.5, v0.5.6 and v0.5.7. Ported in part on 2026-11-10: the "always enable the routing API service" half is taken (`RoutingService` joins `requiredAPIServices` in `backend/xray/config.go`), because the fork already ships RoutingService RPCs that were failing without it. The live-apply half is refused. See [Ported in part: #105](#ported-in-part-105-routingservice-taken-live-apply-refused) |
+| `81af68e546b141795efdb6b27ebf8563f5f31835` | chore: update dependencies | released in v0.5.7 (`739eab9`, 2026-11-03); ported the same day by `3bf215e8`, which carries its `Upstream:` line, for the modules then in the fork's graph (`69e17a0f` dropped its pending waiver), so the drift check counts it as ported. The xray-core module moves since `5464902a` (2026-11-04, now `676eaf66f8f0`) brought seven of the modules it bumps into the graph below its versions, and all seven are linked into `cmd/node`: `huin/goupnp` v1.2.0 (81af68e: v1.3.0), `jackpal/go-nat-pmp` v1.0.2 (v1.1.0), `koron/go-ssdp` v0.0.4 (v0.9.1), `libp2p/go-netroute` v0.2.1 (v0.4.0), `pion/dtls/v3` v3.1.5 (v3.1.15), `pion/transport/v4` v4.1.0 (v4.1.3) and `golang.org/x/crypto/x509roots/fallback` `20261020153306` (`20261103070834`), checked on `f9fc965f` with `go list -deps ./cmd/node` for linux/amd64 on 2026-11-28. Raising them is a dependency change of its own, with its govulncheck run; see [State on 2026-11-28](#state-on-2026-11-28-upstream-dev-136-138-and-the-sighup-reload-and-81af68e) |
+| `aa1c3ebe3081e6fa92566b875d3f6e41c2e54038` | deps: golang.org/x/sys 0.49.0 to 0.50.0 (#136) | on upstream `dev` only (2026-11-11), in no tag on 2026-11-28 (newest tag `v0.5.7`, `739eab9`); held under the release-only rule, `pending` until a release contains it. `go.mod` still requires x/sys v0.49.0 |
+| `aba2d8108e1ea566e4e35014f908e412df492767` | feat: support private node backends behind external TLS termination (#138) | on upstream `dev` only (2026-11-16), in no tag on 2026-11-28; held under the release-only rule, `pending`. It adds `TLS_ENABLED` (default true); set to false, the node serves REST and gRPC without TLS, only on a loopback, RFC1918 or IPv6 unique-local `NODE_HOST`, behind an external TLS terminator, with nginx examples. The fork has no `TLS_ENABLED` |
+| `3fa41478012f1f4d264dc69bf2f25f8addfbc6b4` | feat: hot reload REST and gRPC TLS certificates on SIGHUP | on upstream `dev` only (2026-11-17, the `dev` head on 2026-11-28), in no tag; held under the release-only rule, `pending`. It reloads the node's own REST and gRPC certificate and key on SIGHUP (`pkg/tlsutil/certificate.go`); the fork loads them once, when the node starts |
 
 The fork commits that carry the 0.6.21 ports are `f53ffa2` (the three dependency bumps), `40248f2` (the watchdog) and
 `af180e2` (the rest of `a69d7ed` apart from `StartOrAttach`).
@@ -1643,7 +1647,9 @@ shipped.
   and a private answer may still connect to the public one; an allowing rule that also matches on a non-empty domain
   list never applies; rules added at run time through the RoutingService are not listed until the next render.
 - **Retire when:** the pin moves to `v26.5.3` or later; the node must then render the derived allows as `finalRules`,
-  or the CGNAT route of core 1 breaks there.
+  or the CGNAT route of core 1 breaks there. Upstream `main` renamed freedom's `finalRules` to `firewall` in
+  `7daa8e4b6adb` (2026-11-18, #7281), 11 commits after `v26.11.9` and in no release on 2026-11-28; a pin that carries
+  it needs the derived allows under that key instead.
 
 ### FORK DEVIATION: Dockerfile.xray removed
 
@@ -2005,3 +2011,32 @@ Three stale records were corrected in the same pass:
 `v0.5.5`, `v0.5.6` and `v0.5.7`.
 - The #121 and #122 rows still said `dev-only`. `v0.5.7` (`739eab9`, 2026-11-03) contains both, and `62059d0a` and
 `bdd91efe` ported them the same day, after the release, with their `Upstream:` lines.
+
+### State on 2026-11-28: upstream dev #136, #138 and the SIGHUP reload, and 81af68e
+
+Upstream node heads on 2026-11-28 (`git fetch` of `main`, `dev` and the `v0.5.7` tag): `main`
+`739eab94a9343d9f0035baf7162796844109f4c4` (`v0.5.7`, still the newest tag), `dev`
+`3fa41478012f1f4d264dc69bf2f25f8addfbc6b4`. `dev` is five commits ahead of `main`: #120 (`689f2665`) and #124
+(`9ccd2638`), already waived as dev-only, and three that no record named by SHA until now:
+
+- `aa1c3ebe3081` (#136), golang.org/x/sys 0.49.0 to 0.50.0;
+- `aba2d8108e1e` (#138), private node backends behind external TLS termination (`TLS_ENABLED`);
+- `3fa41478012f`, the REST and gRPC TLS certificates reloaded on SIGHUP.
+
+All three are dev-only. Under the release-only rule they are held, not ported: each has a row in the table above and a
+`pending: dev-only` waiver until 2026-12-27, and the drift check turns each `UNPORTED` once an upstream tag contains
+it. The check also reports two dependabot branch commits as `DEVONLY`, for information: `9208d106d1c9`, the branch
+commit of #136, and `a35be6e8be91`, docker/login-action 4.7.0 to 4.8.0, merged nowhere upstream. Neither needs a
+record until a release carries it. `DRIFT_COMPONENTS=node bash scripts/upstream_drift.sh` on this branch reports
+`0 unported items across [node]`, with `81af68e5` `PORTED` and the three commits above `WAIVED`.
+
+`81af68e5` (v0.5.7's dependency refresh) had no row either. The drift check counts it as ported through the
+`Upstream:` line of `3bf215e8`, which took every module the commit bumps that was in the fork's graph on 2026-11-03.
+That is no longer the whole commit: the xray-core module moves since `5464902a` brought seven of its modules into the
+graph below upstream's versions, all linked into `cmd/node` (the table row lists them). This record states the gap;
+it does not raise the modules, which belongs to a dependency change with its own govulncheck run.
+
+Upstream Xray `main` renamed freedom's `finalRules` to `firewall` in `7daa8e4b6adb` (2026-11-18, #7281), 11 commits
+after `v26.11.9`, the newest release on 2026-11-28. The private-target guard renders `finalRules` and `privateAllow`
+for the held `v26.3.27` build, so nothing changes now; its `Retire when` entry names the rename for the pin move that
+carries it.

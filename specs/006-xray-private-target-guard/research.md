@@ -110,8 +110,12 @@
 - One warning line per refused connection (R2-L6, info): a user who probes private ranges fills the core log at that
   rate; the line names the inbound's protocol and tag, never the user.
 - Go's dual-stack fallback can run the connect check from two goroutines at once (R2-L7, found by reading): both read
-  the session outbounds and copy the last one, nothing writes them during the dial, and the `-race` runs of the
-  dual-stack and rebinding tests report no race.
+  the session outbounds and copy the last one. The outbound handler writes that outbound's `Conn` as soon as
+  `internet.Dial` returns (`app/proxyman/outbound/handler.go:321` at the pin), while the goroutine that lost the race
+  may still be inside its connect check, so its copy can race that write. The copy happens only when a `privateAllow`
+  entry matches, and only an AsIs freedom dials through that fallback; the only allow the node derives for the
+  production cores sits on core 1's `DIRECT`, a `ForceIPv4` freedom (spec.md), so no production outbound runs into
+  it. The `-race` runs of the dual-stack and rebinding tests have not hit it.
 - Off the system path the checked addresses are dialed one after another (accepted, round 1 low): only an alternative
   system dialer or another transport waits there, for that path's own dial timeout per address, and in the resolver's
   RFC 6724 order, which puts the address most likely to work first; no production freedom outbound takes that path,
