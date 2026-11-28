@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,25 @@ func freeLoopbackPort(t *testing.T) int {
 	}
 	defer listener.Close()
 	return listener.Addr().(*net.TCPAddr).Port
+}
+
+func freeAPIPort(t *testing.T) int {
+	t.Helper()
+	for range 50 {
+		first, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := first.Addr().(*net.TCPAddr).Port
+		next, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port+1)))
+		_ = first.Close()
+		if err == nil {
+			_ = next.Close()
+			return port
+		}
+	}
+	t.Fatal("no free pair of adjacent loopback ports for the stats and clash APIs")
+	return 0
 }
 
 func singBoxPID(sb *SingBox) int {
@@ -134,30 +154,48 @@ func vlessSingBoxUser(email string, id uuid.UUID) *common.User {
 func startVlessSingBox(t *testing.T, users ...*common.User) (*SingBox, int) {
 	t.Helper()
 	bin := singBoxUnderTest(t)
-	dir := t.TempDir()
-	port := freeLoopbackPort(t)
-	sbConfig, err := NewConfig(fmt.Sprintf(`{
+	for attempt := 1; ; attempt++ {
+		port := freeLoopbackPort(t)
+		sbConfig, err := NewConfig(fmt.Sprintf(`{
 		"log": {"level": "warn"},
 		"inbounds": [{"type": "vless", "tag": "vless-in", "listen": "127.0.0.1", "listen_port": %d, "users": []}],
 		"outbounds": [{"type": "direct"}]
 	}`, port))
-	if err != nil {
-		t.Fatal(err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		sb, err := New(ctx, sbConfig, users, freeAPIPort(t), &config.Config{
+			SingBoxExecutablePath: bin,
+			GeneratedConfigPath:   t.TempDir(),
+			LogBufferSize:         1000,
+			StartupLogTailSize:    200,
+		})
+		cancel()
+		if err == nil {
+			t.Cleanup(sb.Shutdown)
+			t.Logf("sing-box under test: %s", sb.Version())
+			return sb, port
+		}
+		if attempt == 3 || !strings.Contains(err.Error(), "address already in use") {
+			t.Fatalf("New: %v", err)
+		}
+		t.Logf("start attempt %d lost a port to another socket, retrying: %v", attempt, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	sb, err := New(ctx, sbConfig, users, freeLoopbackPort(t), &config.Config{
-		SingBoxExecutablePath: bin,
-		GeneratedConfigPath:   dir,
-		LogBufferSize:         1000,
-		StartupLogTailSize:    200,
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
+}
+
+func restartSingBox(t *testing.T, sb *SingBox) {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		err := sb.Restart()
+		if err == nil {
+			return
+		}
+		if attempt == 3 || !strings.Contains(err.Error(), "address already in use") {
+			t.Fatalf("Restart: %v", err)
+		}
+		t.Logf("restart attempt %d lost a port to another socket, retrying: %v", attempt, err)
 	}
-	t.Cleanup(sb.Shutdown)
-	t.Logf("sing-box under test: %s", sb.Version())
-	return sb, port
 }
 
 func TestASingBoxFullSyncThatAddsAUserKeepsTheCoreAndTheUnreadTraffic(t *testing.T) {
@@ -212,9 +250,7 @@ func TestASingBoxRestartKeepsTheUnreadTraffic(t *testing.T) {
 	before := waitForSingBoxUserBytes(t, sb, "1.alice", moved)
 	pid := singBoxPID(sb)
 	started := time.Now()
-	if err := sb.Restart(); err != nil {
-		t.Fatalf("Restart: %v", err)
-	}
+	restartSingBox(t, sb)
 	if singBoxPID(sb) == pid {
 		t.Fatalf("Restart kept pid %d", pid)
 	}
