@@ -36,9 +36,12 @@ func (s *SingBox) GetStats(ctx context.Context, request *common.StatRequest) (*c
 		return s.inbounds.collectTag(ctx, s.client, consumerInbounds, request.GetName(), request.GetReset_())
 
 	case common.StatType_UsersStat:
-		return s.client.GetUsersStats(ctx, request.GetReset_())
+		return s.users.read(ctx, s.client, userCounterPrefix, request.GetReset_())
 	case common.StatType_UserStat:
-		return s.client.GetUserStats(ctx, request.GetName(), request.GetReset_())
+		if request.GetName() == "" {
+			return nil, errors.New("email required")
+		}
+		return s.users.read(ctx, s.client, userCounterPrefix+request.GetName()+">>>", request.GetReset_())
 
 	default:
 		return nil, errors.New("not implemented stat type")
