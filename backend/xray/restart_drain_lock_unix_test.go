@@ -165,6 +165,44 @@ func TestAPanelReadBetweenTheRestartDrainAndItsLockBillsEachByteOnce(t *testing.
 	})
 }
 
+func TestTrafficCountedWhileARestartWaitsForItsLockIsBilled(t *testing.T) {
+	forEachXrayBinary(t, func(t *testing.T, binary string) {
+		aliceID := uuid.New()
+		back, inboundPort := startSessionBackend(t, binary, sessionUser("1.alice", aliceID, sessionTestInbound))
+		first := downloadToEnd(t, inboundPort, aliceID, 8<<20)
+		waitForCounters(t, back, common.StatType_UsersStat, []string{"1.alice"}, downlink("1.alice", first))
+		pid := liveCorePID(back)
+		config := back.activeConfig()
+
+		back.mu.RLock()
+		release := sync.OnceFunc(back.mu.RUnlock)
+		defer release()
+		restarted := make(chan error, 1)
+		go func() { restarted <- back.restartCoreWithConfig(config) }()
+		waitUntil(t, "the restart drained the core while a reader held the lock", func() bool {
+			return rawCoreDownlink(t, back, "1.alice") == 0
+		})
+		second := downloadToEnd(t, inboundPort, aliceID, 4<<20)
+		waitUntil(t, "the core counted the traffic that followed the drain", func() bool {
+			return rawCoreDownlink(t, back, "1.alice") == second
+		})
+
+		release()
+		if err := <-restarted; err != nil {
+			t.Fatalf("restart: %v", err)
+		}
+		if liveCorePID(back) == pid {
+			t.Fatalf("the restart kept pid %d", pid)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := back.checkXrayStatus(ctx); err != nil {
+			t.Fatalf("the restarted core never answered: %v", err)
+		}
+		expectCounters(t, "the users read after the restart", onlyNames(mustReadCounters(t, back, common.StatType_UsersStat, true), "1.alice"), downlink("1.alice", first+second))
+	})
+}
+
 func TestAShutdownWaitsForARestartDrainInFlightAndHandsItsCountersOver(t *testing.T) {
 	const alice = "user>>>1.alice>>>traffic>>>downlink"
 	stats := &heldStatsService{counters: map[string]int64{}}
