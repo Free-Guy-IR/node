@@ -192,7 +192,7 @@ func startHysteria2Node(t *testing.T, users []*common.User) *hysteria2Node {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	sb, err := New(ctx, sbConfig, users, credentialPort(t, "tcp"), cfg)
+	sb, err := New(ctx, sbConfig, users, singBoxAPIPort(t), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
