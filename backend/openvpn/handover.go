@@ -115,6 +115,8 @@ func (b *Backend) handOverAccountingLocked(drained map[string]*ManagementClient)
 
 	var samples []stats.Sample
 	for tag, instance := range b.instances {
+		retired, _ := instance.accountingView()
+		b.closeRetiredAccounting(instance, retired)
 		var rx, tx int64
 		if mgmt := drained[tag]; mgmt != nil {
 			totals := mgmt.AllUserStats()

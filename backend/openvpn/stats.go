@@ -46,7 +46,8 @@ func (b *Backend) refreshUserStats() {
 
 	var samples []stats.Sample
 	for _, instance := range instances {
-		mgmt := instance.managementClient()
+		retired, mgmt := instance.accountingView()
+		b.closeRetiredAccounting(instance, retired)
 		if mgmt == nil {
 			continue
 		}
@@ -54,6 +55,25 @@ func (b *Backend) refreshUserStats() {
 	}
 
 	b.statsTracker.UpdateStatsBatch(samples)
+}
+
+func (b *Backend) closeRetiredAccounting(instance *instanceProcess, retired []*ManagementClient) {
+	for _, mgmt := range retired {
+		totals := mgmt.AllUserStats()
+		b.statsTracker.UpdateStatsBatch(userSamples(instance.tag, totals))
+		rx, tx := sumUserStats(totals)
+		for _, tracker := range []*stats.InterfaceCountersTracker{instance.statsTracker, instance.inboundStatsTracker} {
+			tracker.CountFromZero(tracker.DeltaClamped(rx, tx, true))
+		}
+
+		var keys []string
+		for _, key := range b.statsTracker.Keys() {
+			if splitStatsKey(key) == instance.tag {
+				keys = append(keys, key)
+			}
+		}
+		b.statsTracker.RestartCounters(keys)
+	}
 }
 
 func userSamples(tag string, totals map[string]ClientStats) []stats.Sample {

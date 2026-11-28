@@ -70,11 +70,17 @@ type ManagementClient struct {
 	onlineIPs    map[string]map[string]int64
 	sessionStats map[string]ClientStats
 	closedTotals map[string]ClientStats
+	parked       map[string]parkedSession
 }
 
 type clientIdentity struct {
 	username string
 	email    string
+}
+
+type parkedSession struct {
+	identity clientIdentity
+	counted  ClientStats
 }
 
 // ClientStats is a cumulative uplink/downlink byte pair. "Uplink"/"downlink"
@@ -119,6 +125,7 @@ func newManagementClient(tag, socketPath string, authFn func(username, password 
 		onlineIPs:    make(map[string]map[string]int64),
 		sessionStats: make(map[string]ClientStats),
 		closedTotals: make(map[string]ClientStats),
+		parked:       make(map[string]parkedSession),
 	}
 }
 
@@ -405,6 +412,12 @@ func (m *ManagementClient) handleAuthRequest(ev *clientEvent) {
 	username := ev.env["username"]
 	password := ev.env["password"]
 
+	if ev.kind == "CONNECT" {
+		m.stateMu.Lock()
+		delete(m.parked, ev.cid)
+		m.stateMu.Unlock()
+	}
+
 	var email string
 	var maxConcurrent uint32
 	var ok bool
@@ -478,9 +491,11 @@ func (m *ManagementClient) handleDisconnect(ev *clientEvent) {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
 
-	identity, known := m.cidIdentity[ev.cid]
+	identity, known := m.identityLocked(ev.cid)
+	counted := m.parked[ev.cid].counted
 	delete(m.cidIdentity, ev.cid)
 	delete(m.online, ev.cid)
+	delete(m.parked, ev.cid)
 
 	if !known {
 		delete(m.sessionStats, ev.cid)
@@ -501,12 +516,38 @@ func (m *ManagementClient) handleDisconnect(ev *clientEvent) {
 		}
 	}
 
-	totals := m.closedTotals[identity.email]
-	totals.Uplink += final.Uplink
-	totals.Downlink += final.Downlink
-	m.closedTotals[identity.email] = totals
-
+	m.addClosedLocked(identity.email, beyond(final, counted))
 	delete(m.sessionStats, ev.cid)
+}
+
+func beyond(total, counted ClientStats) ClientStats {
+	var rest ClientStats
+	if total.Uplink > counted.Uplink {
+		rest.Uplink = total.Uplink - counted.Uplink
+	}
+	if total.Downlink > counted.Downlink {
+		rest.Downlink = total.Downlink - counted.Downlink
+	}
+	return rest
+}
+
+func (m *ManagementClient) addClosedLocked(email string, stats ClientStats) {
+	totals := m.closedTotals[email]
+	totals.Uplink += stats.Uplink
+	totals.Downlink += stats.Downlink
+	m.closedTotals[email] = totals
+}
+
+func (m *ManagementClient) identityLocked(cid string) (clientIdentity, bool) {
+	if identity, ok := m.cidIdentity[cid]; ok {
+		return identity, true
+	}
+	session, ok := m.parked[cid]
+	return session.identity, ok
+}
+
+func (m *ManagementClient) uncountedLocked(cid string) ClientStats {
+	return beyond(m.sessionStats[cid], m.parked[cid].counted)
 }
 
 func parseUintEnv(env map[string]string, key string) uint64 {
@@ -561,28 +602,48 @@ func (m *ManagementClient) resetVolatileState() {
 	// clients naturally reconnect or renegotiate after a bare socket blip.
 	// onlineIPs/closedTotals intentionally survive: they hold
 	// historical/administrative data, not connection-session state.
+	parked := make(map[string]parkedSession, len(m.cidIdentity)+len(m.parked))
+	for _, cids := range []map[string]clientIdentity{m.cidIdentity, parkedIdentities(m.parked)} {
+		for cid := range cids {
+			if _, done := parked[cid]; done {
+				continue
+			}
+			identity, _ := m.identityLocked(cid)
+			m.addClosedLocked(identity.email, m.uncountedLocked(cid))
+			last, counted := m.sessionStats[cid], m.parked[cid].counted
+			parked[cid] = parkedSession{identity: identity, counted: ClientStats{
+				Uplink:   max(last.Uplink, counted.Uplink),
+				Downlink: max(last.Downlink, counted.Downlink),
+			}}
+		}
+	}
+	m.parked = parked
 	m.cidIdentity = make(map[string]clientIdentity)
 	m.online = make(map[string]clientIdentity)
 	m.sessionStats = make(map[string]ClientStats)
+}
+
+func parkedIdentities(parked map[string]parkedSession) map[string]clientIdentity {
+	identities := make(map[string]clientIdentity, len(parked))
+	for cid, session := range parked {
+		identities[cid] = session.identity
+	}
+	return identities
 }
 
 func (m *ManagementClient) settleOpenSessions() {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
 
-	for cid, identity := range m.cidIdentity {
-		last, ok := m.sessionStats[cid]
-		if !ok {
-			continue
+	for cid := range m.sessionStats {
+		if identity, known := m.identityLocked(cid); known {
+			m.addClosedLocked(identity.email, m.uncountedLocked(cid))
 		}
-		totals := m.closedTotals[identity.email]
-		totals.Uplink += last.Uplink
-		totals.Downlink += last.Downlink
-		m.closedTotals[identity.email] = totals
 	}
 	m.cidIdentity = make(map[string]clientIdentity)
 	m.online = make(map[string]clientIdentity)
 	m.sessionStats = make(map[string]ClientStats)
+	m.parked = make(map[string]parkedSession)
 }
 
 func (m *ManagementClient) beginDrain() {
@@ -775,13 +836,11 @@ func (m *ManagementClient) UserStats(email string) ClientStats {
 
 func (m *ManagementClient) userStatsLocked(email string) ClientStats {
 	total := m.closedTotals[email]
-	for cid, id := range m.cidIdentity {
-		if id.email != email {
-			continue
-		}
-		if s, ok := m.sessionStats[cid]; ok {
-			total.Uplink += s.Uplink
-			total.Downlink += s.Downlink
+	for cid := range m.sessionStats {
+		if identity, known := m.identityLocked(cid); known && identity.email == email {
+			open := m.uncountedLocked(cid)
+			total.Uplink += open.Uplink
+			total.Downlink += open.Downlink
 		}
 	}
 	return total
@@ -797,15 +856,16 @@ func (m *ManagementClient) AllUserStats() map[string]ClientStats {
 	for email, totals := range m.closedTotals {
 		out[email] = totals
 	}
-	for cid, id := range m.cidIdentity {
-		s, ok := m.sessionStats[cid]
-		if !ok {
+	for cid := range m.sessionStats {
+		identity, known := m.identityLocked(cid)
+		if !known {
 			continue
 		}
-		t := out[id.email]
-		t.Uplink += s.Uplink
-		t.Downlink += s.Downlink
-		out[id.email] = t
+		open := m.uncountedLocked(cid)
+		t := out[identity.email]
+		t.Uplink += open.Uplink
+		t.Downlink += open.Downlink
+		out[identity.email] = t
 	}
 	return out
 }

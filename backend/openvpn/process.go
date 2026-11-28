@@ -49,6 +49,7 @@ type instanceProcess struct {
 	waitDone     chan struct{}
 	cancelFunc   context.CancelFunc
 	mgmt         *ManagementClient
+	retiredMgmt  []*ManagementClient
 	natApplied   bool
 
 	startupFailureMu sync.RWMutex
@@ -154,6 +155,22 @@ func (p *instanceProcess) managementClient() *ManagementClient {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.mgmt
+}
+
+func (p *instanceProcess) retire(mgmt *ManagementClient) {
+	if mgmt == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.retiredMgmt = append(p.retiredMgmt, mgmt)
+}
+
+func (p *instanceProcess) accountingView() (retired []*ManagementClient, current *ManagementClient) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	retired, p.retiredMgmt = p.retiredMgmt, nil
+	return retired, p.mgmt
 }
 
 func (p *instanceProcess) enforceAuthorized() {
@@ -439,7 +456,7 @@ func (p *instanceProcess) Restart() error {
 	}()
 
 	log.Printf("restarting openvpn instance %q...", p.tag)
-	p.Stop()
+	p.retire(p.stopAndDrain())
 	return p.Start()
 }
 
