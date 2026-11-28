@@ -55,12 +55,16 @@ case_() {
 }
 
 case_ skip-is-reported 0 "::warning title=Skipped patch test::example.com/fixture TestSkips: fixture_test.go:11: the fixture host has no such address" -count=1 -run 'TestPasses|TestSkips' .
-case_ pass-is-quiet 0 "patch tests: 0 skipped, 0 package(s) ran no test, go test exited 0" -count=1 -run 'TestPasses' .
+case_ pass-is-quiet 0 "patch tests: 0 skipped, 0 package(s) ran no test, 0 package(s) skipped every test, go test exited 0" -count=1 -run 'TestPasses' .
 case_ no-test-ran-fails 1 "::error title=No patch test ran::example.com/fixture/quiet" -count=1 -run 'TestPasses' . ./quiet/
 export FIXTURE_FAIL=1
 case_ failure-fails 1 "the fixture failed on demand" -count=1 -run 'TestFailsOnDemand' .
 unset FIXTURE_FAIL
 case_ build-failure-fails 1 "not an int" -count=1 ./broken/
+case_ all-skipped-fails 1 "::error title=Every patch test skipped::example.com/fixture" -count=1 -run 'TestSkips' .
+export GO_TEST_VISIBLE_ALLOW_ALL_SKIPPED="example.com/other example.com/fixture"
+case_ all-skipped-allowed 0 "::warning title=Every patch test skipped::example.com/fixture" -count=1 -run 'TestSkips' .
+unset GO_TEST_VISIBLE_ALLOW_ALL_SKIPPED
 
 printf '%d passed, %d failed\n' "$pass" "$failed"
 [ "$failed" = 0 ]
