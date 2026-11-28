@@ -79,20 +79,24 @@ func (c *userCarry) merge(pattern string, live []*statscmd.Stat, reset bool) []*
 	return live
 }
 
-func (s *SingBox) carryUnreadCounters() {
+func (s *SingBox) carryUnreadCounters() bool {
 	if s.client == nil || !s.core.Started() {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), counterCarryTimeout)
 	defer cancel()
-	s.keepUnreadCounters(ctx)
+	return s.keepUnreadCounters(ctx)
 }
 
-func (s *SingBox) keepUnreadCounters(ctx context.Context) {
+func (s *SingBox) keepUnreadCounters(ctx context.Context) bool {
+	answered := true
 	if err := s.users.keep(ctx, s.client); err != nil {
 		log.Printf("sing-box: the unread user counters could not be read before the restart and are lost with the old core: %v", err)
+		answered = false
 	}
 	if err := s.inbounds.keep(ctx, s.client); err != nil {
 		log.Printf("sing-box: the unread inbound counters could not be read before the restart and are lost with the old core: %v", err)
+		answered = false
 	}
+	return answered
 }
