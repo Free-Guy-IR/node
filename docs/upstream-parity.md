@@ -1204,10 +1204,10 @@ The scheduled drift run on `main` (`92a8aa57afcf`, v0.8.25) has been red since 2
 | Xray `dfad7776ee00` (`SECURITY.md` exceptions) | `pending` until 2026-12-12, on the same terms; no code |
 | sing-box `060f54a9a57c`, `298d6b7e3652`, `97f996fac099` | `not-applicable`: cronet-go (naive outbound), DHCP DNS and Snell are not in the build; `go list -deps ./cmd/sing-box` at `f92b2cdb67bc` with `SINGBOX_TAGS` for linux/amd64 lists no cronet, dhcp or snell package |
 | sing-box `3b4ea5cc8349`, `ef3c5a4f0a4d`, `9e27f3413b08` | `not-applicable`: the code they change (`store_darwin.go`, the interface-follow listener, the direct outbound's own `ping.NewPort`) is not in the 1.13 build; its ICMP flows go through sing-tun v0.8.15's 1024-entry, timed `DirectRouteMapping` |
-| sing-box `fde8bf924955` | `not-applicable`: bbolt is opened only for `experimental.cache_file`, which the node never sets (the ground of `474aa5b5`) |
 | sing-box `e012b572121c` | `superseded`: it only moves x/crypto, x/mod, x/net, x/text and x/tools, and the fork already requires newer versions of all five |
 | sing-box `b3548ad89d35`, `ef408a1e10bd`, `c95deb2ee86d`, `f0fbf236f83e` | `pending` until 2026-12-10 with the 1.14 move: the pre-fix code ships, and only panel-supplied config (a tproxy inbound, a vless or trojan outbound with TLS disabled, `rule_set` rules) reaches it |
-| sing-box `bb9fdd5cf158`, `f1a71152bad4`, `f6b7c85ca215` | `pending` until 2026-12-10 with the 1.14 move, and reachable through inbound types `backend/singbox` manages, found by reading the code and not reproduced: the legacy `RoutePacketConnection` of the shadowsocks inbound leaves a goroutine blocked after a routing error; `bufio.CachedConn` (trojan, tuic, sniffing) can release its buffer under a racing Read; UDP-over-TCP (vless, vmess, tuic, shadowsocks) does not release payload buffers on non-vectorised connections |
+| sing-box `fde8bf924955`, and `474aa5b5` re-decided | `pending` until 2026-12-10 with the 1.14 move: bbolt runs only for `experimental.cache_file`; the node does not set it, but `backend/singbox` passes a panel-supplied one through, and on 2026-11-29 a node-rendered config made the fork build create and open `cache.db`. Only a `cache.db` damaged on disk reaches the fixed code, found by reading the code and not reproduced |
+| sing-box `bb9fdd5cf158`, `f1a71152bad4`, `f6b7c85ca215` | `pending` until 2026-12-10 with the 1.14 move, and reachable through inbound types `backend/singbox` manages, found by reading the code and not reproduced: the legacy `RoutePacketConnection` of the shadowsocks inbound leaves a goroutine blocked after a routing error; `bufio.CachedConn` can release its buffer under a racing Read, and is made by trojan only on its fallback path and for mux streams with buffered bytes, by tuic for streams with buffered request bytes and by the router only for sniffed buffers, so hysteria2 reaches it only through a `sniff` rule action; UDP-over-TCP does not release payload buffers on non-vectorised connections, on the server side of the vless, vmess, tuic, shadowsocks, anytls, mixed, naive, http and socks inbounds and on the client side of the shadowsocks, socks, anytls and tuic outbounds |
 | sing-box `v1.14.5` (`a6844a780ba1`), `v1.14.6` (`a713aee3058f`) | `pending` until 2026-12-10: the 1.14 line, and not a legal target, because both require sing-quic `v0.7.2-0.20261126024618-6fa4bb84d0bd`, a commit in no sing-quic release (newest `v0.7.1`) |
 
 - All 15 sing-box commits are in the tags `v1.14.5` and `v1.14.6` of 2026-11-27, so none of them is unreleased.
@@ -1223,6 +1223,13 @@ The scheduled drift run on `main` (`92a8aa57afcf`, v0.8.25) has been red since 2
   sing-shadowsocks2's client side, and v1.14.6's `5c03f548` bounds the http and mixed inbound headers, which the node
   does not manage (the ground of `bea01fe8`).
 - The run's notes about 34 waivers that match nothing were left alone; they do not change the exit code.
+- **Corrected on 2026-11-29 after review.** `fde8bf92` was first waived `not-applicable` on the ground of `474aa5b5`,
+  that the node never sets `experimental.cache_file`. The node does not set it, but `backend/singbox` keeps a
+  panel-supplied `experimental` block and only overwrites `v2ray_api` and `clash_api` in it, and the fork build then
+  creates and opens `cache.db`: a temporary test rendered a config with `cache_file` enabled through `NewConfig`,
+  `ApplyAPI` and `ToBytes`, the key survived, and the `f92b2cdb67bc` binary made a 65536-byte `cache.db` from it.
+  Both rows are `pending` now. The reach paths of `f1a71152` and `f6b7c85c` were narrowed and widened to what the
+  code shows; their verdicts did not change.
 
 ### Not covered
 
@@ -2006,7 +2013,9 @@ builds `CGO_ENABLED=0` for linux.
 - `6a7f11fc` — the fix bounds `skipJSONString` in `sagernet/sing`; the pinned `sing v0.8.14` has no such function and
 filters comments with a state machine that does no slicing.
 - `474aa5b5` — the bbolt database is opened only under `experimental.cache_file.enabled`, which `backend/singbox`
-never sets.
+never sets. Corrected on 2026-11-29: `backend/singbox` passes a panel-supplied `cache_file` through and the fork
+build opens it, so the row is `pending`; see
+[State on 2026-11-28: the drift items of 2026-11-24](#state-on-2026-11-28-the-drift-items-of-2026-11-24).
 - `f90999708232` — `JudgeFlow`, `PreMatchResult`, `PreMatchBypass`, `tun.FlowVerdict` and `tun.Port` exist neither at
 the pin nor in the fork build; the 1.14 flow-verdict architecture postdates the pin.
 - `288411b0` — this row's **reason was wrong and was rewritten**. It cited interface-bound rules and DHCP DNS and
