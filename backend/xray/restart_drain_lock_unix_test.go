@@ -23,14 +23,22 @@ type heldStatsService struct {
 	counters map[string]int64
 	hold     chan struct{}
 	holding  chan struct{}
+	hang     bool
+	queries  int
 }
 
 func (s *heldStatsService) GetSysStats(context.Context, *statsCommand.SysStatsRequest) (*statsCommand.SysStatsResponse, error) {
 	return &statsCommand.SysStatsResponse{}, nil
 }
 
-func (s *heldStatsService) QueryStats(_ context.Context, req *statsCommand.QueryStatsRequest) (*statsCommand.QueryStatsResponse, error) {
+func (s *heldStatsService) QueryStats(ctx context.Context, req *statsCommand.QueryStatsRequest) (*statsCommand.QueryStatsResponse, error) {
 	s.mu.Lock()
+	s.queries++
+	if s.hang {
+		s.mu.Unlock()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	resp := &statsCommand.QueryStatsResponse{}
 	for name, value := range s.counters {
 		if !strings.Contains(name, req.GetPattern()) {
@@ -55,6 +63,17 @@ func (s *heldStatsService) add(name string, value int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.counters[name] += value
+}
+
+func (s *heldStatsService) countQueries(hang bool) func() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hang, s.queries = hang, 0
+	return func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.queries
+	}
 }
 
 func (s *heldStatsService) holdNextQuery() (<-chan struct{}, func()) {
@@ -249,4 +268,30 @@ func TestAShutdownWaitsForARestartDrainInFlightAndHandsItsCountersOver(t *testin
 	if len(handed) != 1 || handed[alice] != 1000 {
 		t.Fatalf("the shutdown handed over %v, want the 1000 bytes the restart drain had in flight", handed)
 	}
+}
+
+func TestARestartDrainsAgainUnderTheLockOnlyWhenTheFirstDrainAnswered(t *testing.T) {
+	stats := &heldStatsService{counters: map[string]int64{}}
+	x := newFakeCoreXray(t, stats)
+	if err := x.restartCoreWithConfig(x.config); err != nil {
+		t.Fatal(err)
+	}
+
+	queries := stats.countQueries(false)
+	if err := x.restartCoreWithConfig(x.config); err != nil {
+		t.Fatal(err)
+	}
+	if got := queries(); got != 2 {
+		t.Fatalf("a restart of a core that answers drained it %d times, want 2", got)
+	}
+
+	queries = stats.countQueries(true)
+	started := time.Now()
+	if err := x.restartCoreWithConfig(x.config); err != nil {
+		t.Fatal(err)
+	}
+	if got := queries(); got != 1 {
+		t.Fatalf("a restart of a core whose drain did not answer drained it %d times, want 1", got)
+	}
+	t.Logf("the restart of a core whose drain did not answer took %s", time.Since(started).Round(time.Millisecond))
 }
