@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,6 +150,88 @@ func startVlessSingBox(t *testing.T, users ...*common.User) (*SingBox, int) {
 	return sb, port
 }
 
+func rawSingBoxCounters(t *testing.T, sb *SingBox) map[string]int64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := sb.client.QueryStats(ctx, "", false)
+	if err != nil {
+		t.Fatalf("QueryStats on the running core: %v", err)
+	}
+	out := map[string]int64{}
+	for _, stat := range resp.GetStat() {
+		if stat.GetValue() != 0 {
+			out[stat.GetName()] = stat.GetValue()
+		}
+	}
+	return out
+}
+
+func billedSingBoxCounters(t *testing.T, sb *SingBox, statType common.StatType) map[string]int64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := sb.GetStats(ctx, &common.StatRequest{Type: statType, Reset_: true})
+	if err != nil {
+		t.Fatalf("GetStats(%s, reset): %v", statType, err)
+	}
+	out := map[string]int64{}
+	for _, stat := range resp.GetStats() {
+		if stat.GetValue() != 0 {
+			out[stat.GetName()+">>>"+stat.GetLink()+">>>"+stat.GetType()] += stat.GetValue()
+		}
+	}
+	return out
+}
+
+func withPrefix(counters map[string]int64, prefix string) map[string]int64 {
+	out := map[string]int64{}
+	for name, value := range counters {
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			out[rest] = value
+		}
+	}
+	return out
+}
+
+func expectSingBoxCounters(t *testing.T, what string, got, want map[string]int64) {
+	t.Helper()
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("%s: got %v, want %v", what, got, want)
+	}
+}
+
+func waitForSingBoxAPI(t *testing.T, sb *SingBox) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := sb.GetSysStats(ctx)
+		cancel()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the restarted core never answered: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func expectUnreadTrafficBilledOnce(t *testing.T, sb *SingBox, before map[string]int64) {
+	t.Helper()
+	users := withPrefix(before, "user>>>")
+	inbounds := withPrefix(before, "inbound>>>")
+	if len(users) == 0 || len(inbounds) == 0 {
+		t.Fatalf("the core held no user or inbound traffic before the restart: %v", before)
+	}
+	expectSingBoxCounters(t, "users billed after the restart", billedSingBoxCounters(t, sb, common.StatType_UsersStat), users)
+	expectSingBoxCounters(t, "inbounds billed after the restart", billedSingBoxCounters(t, sb, common.StatType_Inbounds), inbounds)
+	expectSingBoxCounters(t, "outbounds billed after the restart", billedSingBoxCounters(t, sb, common.StatType_Outbounds), inbounds)
+	expectSingBoxCounters(t, "users billed again", billedSingBoxCounters(t, sb, common.StatType_UsersStat), map[string]int64{})
+	expectSingBoxCounters(t, "inbounds billed again", billedSingBoxCounters(t, sb, common.StatType_Inbounds), map[string]int64{})
+}
+
 func TestASingBoxFullSyncThatAddsAUserKeepsTheCoreAndTheUnreadTraffic(t *testing.T) {
 	aliceID, carolID := uuid.New(), uuid.New()
 	alice := vlessSingBoxUser("1.alice", aliceID)
@@ -198,7 +281,8 @@ func TestASingBoxRestartKeepsTheUnreadTraffic(t *testing.T) {
 	sb, port := startVlessSingBox(t, vlessSingBoxUser("1.alice", aliceID))
 
 	moved := vlessDownload(t, port, aliceID, 24<<20)
-	before := waitForSingBoxUserBytes(t, sb, "1.alice", moved)
+	waitForSingBoxUserBytes(t, sb, "1.alice", moved)
+	before := rawSingBoxCounters(t, sb)
 	pid := singBoxPID(sb)
 	started := time.Now()
 	if err := sb.Restart(); err != nil {
@@ -207,27 +291,39 @@ func TestASingBoxRestartKeepsTheUnreadTraffic(t *testing.T) {
 	if singBoxPID(sb) == pid {
 		t.Fatalf("Restart kept pid %d", pid)
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	var after int64
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		resp, err := sb.GetStats(ctx, &common.StatRequest{Type: common.StatType_UsersStat, Reset_: true})
-		cancel()
-		if err == nil {
-			for _, stat := range resp.GetStats() {
-				if stat.GetName() == "1.alice" {
-					after += stat.GetValue()
-				}
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the restarted core never answered: %v", err)
-		}
-		time.Sleep(200 * time.Millisecond)
+	waitForSingBoxAPI(t, sb)
+	t.Logf("1.alice moved %d bytes; the core held %v before the restart, which took %s", moved, before, time.Since(started).Round(time.Millisecond))
+	expectUnreadTrafficBilledOnce(t, sb, before)
+}
+
+func TestAUserSyncWhoseHotReloadFailsRestartsAndKeepsTheUnreadTraffic(t *testing.T) {
+	aliceID, carolID := uuid.New(), uuid.New()
+	alice := vlessSingBoxUser("1.alice", aliceID)
+	sb, port := startVlessSingBox(t, alice)
+
+	moved := vlessDownload(t, port, aliceID, 24<<20)
+	waitForSingBoxUserBytes(t, sb, "1.alice", moved)
+	before := rawSingBoxCounters(t, sb)
+	pid := singBoxPID(sb)
+
+	unreachable := loopbackPortsBelowTheEphemeralRange(t, 1)
+	sb.config.mu.Lock()
+	sb.config.clashPort = unreachable
+	sb.config.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := sb.SyncUsers(ctx, []*common.User{alice, vlessSingBoxUser("3.carol", carolID)}); err != nil {
+		t.Fatalf("a full sync that adds carol while the hot-reload endpoint is unreachable: %v", err)
 	}
-	t.Logf("1.alice had %d unread bytes; the restart took %s and the next reset read returned %d", before, time.Since(started).Round(time.Millisecond), after)
-	if after < before {
-		t.Errorf("a sing-box restart lost %d unread bytes of 1.alice", before-after)
+	if singBoxPID(sb) == pid {
+		t.Fatalf("the user sync whose hot-reload failed kept pid %d instead of restarting", pid)
+	}
+	t.Logf("1.alice moved %d bytes; the core held %v before the fallback restart", moved, before)
+	expectUnreadTrafficBilledOnce(t, sb, before)
+
+	carolMoved := vlessDownload(t, port, carolID, 4<<20)
+	if billed := waitForSingBoxUserBytes(t, sb, "3.carol", carolMoved); billed != carolMoved {
+		t.Errorf("carol, added by the fallback restart, moved %d bytes and was billed %d", carolMoved, billed)
 	}
 }
