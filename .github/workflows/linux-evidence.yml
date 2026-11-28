@@ -2,6 +2,9 @@ name: Linux evidence for the v0.8.26 billing tests
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - "ci-v0826-linux-evidence"
 
 permissions:
   contents: read
