@@ -37,7 +37,7 @@ func TestLiveSmoke_ConcurrentSyncUserCoalescesIntoOneRestart(t *testing.T) {
 	certPath, keyPath := writeSelfSignedCert(t, dir)
 
 	hyPort := freeUDPPort(t)
-	apiPort := freeTCPPort(t)
+	apiPort := singBoxAPIPort(t)
 
 	raw := fmt.Sprintf(`{
 		"log": {"level": "debug"},
@@ -174,7 +174,7 @@ func TestQueueUser_TightSequentialCallsCoalesceIntoOneRestart(t *testing.T) {
 	certPath, keyPath := writeSelfSignedCert(t, dir)
 
 	hyPort := freeUDPPort(t)
-	apiPort := freeTCPPort(t)
+	apiPort := singBoxAPIPort(t)
 
 	raw := fmt.Sprintf(`{
 		"log": {"level": "debug"},
@@ -268,7 +268,7 @@ func TestSyncUser_UnchangedUserSetSkipsRestart(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := writeSelfSignedCert(t, dir)
 	hyPort := freeUDPPort(t)
-	apiPort := freeTCPPort(t)
+	apiPort := singBoxAPIPort(t)
 
 	raw := fmt.Sprintf(`{
 		"log": {"level": "debug"},

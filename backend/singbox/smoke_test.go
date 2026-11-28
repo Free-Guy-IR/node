@@ -51,16 +51,6 @@ func discoverSingBoxBinary(t *testing.T) string {
 	return ""
 }
 
-func freeTCPPort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("failed to find a free TCP port: %v", err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
-
 func freeUDPPort(t *testing.T) int {
 	t.Helper()
 	c, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -144,7 +134,7 @@ func TestLiveSmoke_SingBoxProcessStartsAndReportsStats(t *testing.T) {
 	certPath, keyPath := writeSelfSignedCert(t, dir)
 
 	hyPort := freeUDPPort(t)
-	apiPort := freeTCPPort(t)
+	apiPort := singBoxAPIPort(t)
 
 	raw := fmt.Sprintf(`{
 		"log": {"level": "debug"},
