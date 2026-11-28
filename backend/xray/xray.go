@@ -254,6 +254,19 @@ func (x *Xray) carryUnreadCounters() {
 	}
 }
 
+func (x *Xray) TakeUnreadCounters() map[string]int64 {
+	if x.handler == nil {
+		return nil
+	}
+	return x.handler.TakeCarriedCounters()
+}
+
+func (x *Xray) AdoptUnreadCounters(values map[string]int64) {
+	if x.handler != nil {
+		x.handler.AdoptCarriedCounters(values)
+	}
+}
+
 func (x *Xray) setConfig(config *Config) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -274,6 +287,7 @@ func (x *Xray) Shutdown() {
 	// Cancel context first to stop health checks and other goroutines
 	x.cancelFunc()
 
+	x.carryUnreadCounters()
 	// Stop core (this now waits for process termination)
 	if x.core != nil {
 		x.core.Stop()

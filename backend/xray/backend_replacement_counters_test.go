@@ -45,7 +45,12 @@ func TestANewBackendThatReplacesTheOldOneKeepsItsUnreadTraffic(t *testing.T) {
 
 		started := time.Now()
 		old.Shutdown()
+		carried := old.TakeUnreadCounters()
+		if again := old.TakeUnreadCounters(); len(again) != 0 {
+			t.Fatalf("the old backend still holds %v after it handed its counters over", again)
+		}
 		replacement := startSessionBackendOnPort(t, binary, inboundPort, alice)
+		replacement.AdoptUnreadCounters(carried)
 		t.Logf("the old backend shut down and the new one answered in %s", time.Since(started).Round(time.Millisecond))
 
 		users := onlyNames(mustReadCounters(t, replacement, common.StatType_UsersStat, true), "1.alice")
@@ -54,5 +59,6 @@ func TestANewBackendThatReplacesTheOldOneKeepsItsUnreadTraffic(t *testing.T) {
 			moved, moved, describeCounters(users), describeCounters(outbounds))
 		expectCounters(t, "the users read from the backend that replaced the old one", users, downlink("1.alice", moved))
 		expectCounters(t, "the outbounds read from the backend that replaced the old one", outbounds, downlink("direct", moved))
+		expectCounters(t, "the users read again", onlyNames(mustReadCounters(t, replacement, common.StatType_UsersStat, true), "1.alice"), map[string]int64{})
 	})
 }

@@ -54,6 +54,7 @@ type Controller struct {
 	userSyncs      userSyncRegistry
 	syncDrainGrace time.Duration
 	newBackend     func(context.Context, *common.Backend, int, int) (backend.Backend, error)
+	carried        map[common.BackendType]map[string]int64
 
 	ownRxTotal   int64
 	ownTxTotal   int64
@@ -111,6 +112,7 @@ func (c *Controller) disconnect() {
 	cancelFunc := c.cancelFunc
 	c.cancelFunc = nil
 	backend := c.backend
+	backendType := c.primaryType
 	extras := c.extras
 	c.backend = nil
 	c.extras = nil
@@ -131,6 +133,7 @@ func (c *Controller) disconnect() {
 	// Shutdown() will wait for process termination to complete
 	if backend != nil {
 		backend.Shutdown()
+		c.keepUnreadCounters(backendType, backend)
 	}
 
 	c.mu.Lock()
@@ -244,12 +247,51 @@ func (c *Controller) startBackend(ctx context.Context, b *common.Backend) error 
 	if err != nil {
 		return err
 	}
+	c.handUnreadCounters(b.GetType(), newBackend)
 
 	c.mu.Lock()
 	c.backend = newBackend
 	c.primaryType = b.GetType()
 	c.mu.Unlock()
 	return nil
+}
+
+func (c *Controller) keepUnreadCounters(backendType common.BackendType, b backend.Backend) {
+	carrier, ok := b.(backend.UnreadCounterCarrier)
+	if !ok {
+		return
+	}
+	values := carrier.TakeUnreadCounters()
+	if len(values) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.carried == nil {
+		c.carried = make(map[common.BackendType]map[string]int64)
+	}
+	kept := c.carried[backendType]
+	if kept == nil {
+		kept = make(map[string]int64, len(values))
+		c.carried[backendType] = kept
+	}
+	for name, value := range values {
+		kept[name] += value
+	}
+}
+
+func (c *Controller) handUnreadCounters(backendType common.BackendType, b backend.Backend) {
+	carrier, ok := b.(backend.UnreadCounterCarrier)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	values := c.carried[backendType]
+	delete(c.carried, backendType)
+	c.mu.Unlock()
+	if len(values) > 0 {
+		carrier.AdoptUnreadCounters(values)
+	}
 }
 
 func (c *Controller) Backend() backend.Backend {
