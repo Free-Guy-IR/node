@@ -214,11 +214,16 @@ func isActiveInbound(inbound *Inbound, inbounds []string, settings api.ProxySett
 	return nil, false
 }
 
-func revokeInboundUser(ctx context.Context, handler *api.XrayHandler, tag, email string) error {
+func revokeInboundUser(ctx context.Context, handler *api.XrayHandler, inbound *Inbound, email string) error {
+	tag := inbound.Tag
 	err := handler.RevokeInboundUser(ctx, tag, email)
 	if errors.Is(err, api.ErrRevokeUnsupported) {
 		err = handler.RemoveInboundUser(ctx, tag, email)
-		if err == nil || api.IsAbsentUser(err, email) {
+		if err == nil {
+			inbound.markUnrevoked()
+			return nil
+		}
+		if api.IsAbsentUser(err, email) {
 			return nil
 		}
 		return fmt.Errorf("remove %s from %s: %w", email, tag, err)
@@ -382,7 +387,7 @@ func addLeavesStaleWireguardPeer(inbound *Inbound, revokeErr error) bool {
 }
 
 func releaseAccount(ctx context.Context, handler *api.XrayHandler, inbound *Inbound, account api.Account) error {
-	err := revokeInboundUser(ctx, handler, inbound.Tag, account.GetEmail())
+	err := revokeInboundUser(ctx, handler, inbound, account.GetEmail())
 	noteCoreProgress(ctx)
 	return err
 }
@@ -432,7 +437,7 @@ func addAccount(ctx context.Context, handler *api.XrayHandler, inbound *Inbound,
 }
 
 func revokeLeavingUser(ctx context.Context, handler *api.XrayHandler, inbound *Inbound, email string) error {
-	err := revokeInboundUser(ctx, handler, inbound.Tag, email)
+	err := revokeInboundUser(ctx, handler, inbound, email)
 	noteCoreProgress(ctx)
 	if err != nil {
 		inbound.markUnsettled(email)

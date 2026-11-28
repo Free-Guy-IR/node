@@ -66,6 +66,7 @@ type Inbound struct {
 	clients        map[string]api.Account // Runtime-only map: email -> account (never serialized)
 	unsettled      map[string]struct{}
 	waiting        map[string]api.Account
+	unrevoked      bool
 }
 
 func lastEntryPerEmail(users []*common.User) []*common.User {
@@ -471,6 +472,12 @@ func (i *Inbound) markUnsettledLocked(email string) {
 	i.unsettled[email] = struct{}{}
 }
 
+func (i *Inbound) markUnrevoked() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.unrevoked = true
+}
+
 func (i *Inbound) settle(email string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -504,7 +511,7 @@ func (i *Inbound) servesSameUsers(next *Inbound) bool {
 	next.mu.RLock()
 	defer next.mu.RUnlock()
 
-	if i.Tag != next.Tag || i.exclude != next.exclude || len(i.unsettled) != 0 || len(i.clients) != len(next.clients) {
+	if i.Tag != next.Tag || i.exclude != next.exclude || i.unrevoked || len(i.unsettled) != 0 || len(i.clients) != len(next.clients) {
 		return false
 	}
 	for email, account := range i.clients {
