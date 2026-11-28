@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pasarguard/node/common"
 )
@@ -35,6 +36,22 @@ func TestCountersKeptBeforeARestartAreBilledOnceAfterIt(t *testing.T) {
 	expectLedger(t, "users read again", billedUsers(t, sb, common.StatType_UsersStat, "", true), map[string]int64{})
 	expectLedger(t, "outbounds", mustLedgerRead(t, sb, common.StatType_Outbounds, "", true), map[string]int64{"Hysteria2/downlink": 700})
 	expectLedger(t, "inbounds", mustLedgerRead(t, sb, common.StatType_Inbounds, "", true), map[string]int64{"Hysteria2/downlink": 700})
+}
+
+func TestAResetReadBetweenTheDrainAndTheRestartBillsEachByteOnce(t *testing.T) {
+	sb, fake := newLedgerSingBox(t)
+	fake.add("user>>>1.alice>>>traffic>>>downlink", 1000)
+	fake.add(ledgerHy2Down, 700)
+
+	sb.keepUnreadCounters(context.Background())
+	fake.add("user>>>1.alice>>>traffic>>>downlink", 30)
+
+	expectLedger(t, "users read between the drain and the restart", billedUsers(t, sb, common.StatType_UsersStat, "", true), map[string]int64{"1.alice/downlink": 1030})
+	expectLedger(t, "inbounds read between the drain and the restart", mustLedgerRead(t, sb, common.StatType_Inbounds, "", true), map[string]int64{"Hysteria2/downlink": 700})
+	fake.restart()
+	expectLedger(t, "users after the restart", billedUsers(t, sb, common.StatType_UsersStat, "", true), map[string]int64{})
+	expectLedger(t, "inbounds after the restart", mustLedgerRead(t, sb, common.StatType_Inbounds, "", true), map[string]int64{})
+	expectLedger(t, "outbounds after the restart", mustLedgerRead(t, sb, common.StatType_Outbounds, "", true), map[string]int64{"Hysteria2/downlink": 700})
 }
 
 func TestAUserReadTakesOnlyThatUsersKeptCounters(t *testing.T) {
@@ -68,10 +85,10 @@ func TestAFailedRestartDrainKeepsTheCountersOnTheCore(t *testing.T) {
 func TestRestartDrainsRacingResetReadsBillEveryUserByteOnce(t *testing.T) {
 	sb, fake := newLedgerSingBox(t)
 	const counter = "user>>>1.alice>>>traffic>>>downlink"
-	const writers, writes, readers, drains = 8, 250, 6, 80
+	const writers, readers, drains = 8, 6, 60
 
 	var billed atomic.Int64
-	stop := make(chan struct{})
+	stopReading := make(chan struct{})
 	errs := make(chan error, readers)
 	var reading sync.WaitGroup
 	for range readers {
@@ -80,7 +97,7 @@ func TestRestartDrainsRacingResetReadsBillEveryUserByteOnce(t *testing.T) {
 			defer reading.Done()
 			for {
 				select {
-				case <-stop:
+				case <-stopReading:
 					return
 				default:
 				}
@@ -94,25 +111,33 @@ func TestRestartDrainsRacingResetReadsBillEveryUserByteOnce(t *testing.T) {
 		}()
 	}
 
-	var working sync.WaitGroup
+	var written atomic.Int64
+	stopWriting := make(chan struct{})
+	var writing sync.WaitGroup
 	for i := range writers {
-		working.Add(1)
+		writing.Add(1)
 		go func() {
-			defer working.Done()
-			for range writes {
+			defer writing.Done()
+			for j := 0; ; j++ {
+				select {
+				case <-stopWriting:
+					return
+				default:
+				}
 				fake.add(counter, int64(i+1))
+				written.Add(int64(i + 1))
+				if j%20 == 0 {
+					time.Sleep(100 * time.Microsecond)
+				}
 			}
 		}()
 	}
-	working.Add(1)
-	go func() {
-		defer working.Done()
-		for range drains {
-			sb.keepUnreadCounters(context.Background())
-		}
-	}()
-	working.Wait()
-	close(stop)
+	for range drains {
+		sb.keepUnreadCounters(context.Background())
+	}
+	close(stopWriting)
+	writing.Wait()
+	close(stopReading)
 	reading.Wait()
 	close(errs)
 	for err := range errs {
@@ -120,11 +145,8 @@ func TestRestartDrainsRacingResetReadsBillEveryUserByteOnce(t *testing.T) {
 	}
 	billed.Add(mustLedgerRead(t, sb, common.StatType_UsersStat, "", true)["1.alice/downlink"])
 
-	var want int64
-	for i := range writers {
-		want += int64(i+1) * writes
+	if got, want := billed.Load(), written.Load(); got != want {
+		t.Fatalf("racing reset reads and %d restart drains billed %d bytes, want %d", drains, got, want)
 	}
-	if got := billed.Load(); got != want {
-		t.Fatalf("racing reset reads and restart drains billed %d bytes, want %d", got, want)
-	}
+	t.Logf("%d restart drains raced the reset reads over %d written bytes", drains, written.Load())
 }
