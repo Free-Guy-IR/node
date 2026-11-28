@@ -97,3 +97,41 @@ func TestAFullSyncThatKeepsTheCoreStillReplacesTheWaitingUsers(t *testing.T) {
 		t.Fatal("carol, whom the last full sync dropped, took the vless id alice released")
 	}
 }
+
+func TestAFullSyncAfterARemovalTheCoreCouldNotRevokeCutsTheRemovedUsersStream(t *testing.T) {
+	forEachXrayBinary(t, fullSyncAfterAnUnrevokedRemoval)
+}
+
+func fullSyncAfterAnUnrevokedRemoval(t *testing.T, binary string) {
+	aliceID, bobID := uuid.New(), uuid.New()
+	alice := sessionUser("1.alice", aliceID, sessionTestInbound)
+	bob := sessionUser("2.bob", bobID, sessionTestInbound)
+	back, inboundPort := startSessionBackend(t, binary, alice, bob)
+
+	stream := openVlessStream(t, inboundPort, bobID, startByteSource(t))
+	requireFlowing(t, stream, "before bob is removed")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := back.SyncUser(ctx, sessionUser("2.bob", bobID)); err != nil {
+		t.Fatalf("removing bob: %v", err)
+	}
+	_, closedByRemoval := receive(stream, time.Second)
+	revoked := closedByRemoval != nil
+
+	pid := liveCorePID(back)
+	if err := back.SyncUsers(ctx, []*common.User{alice}); err != nil {
+		t.Fatalf("a full sync with the users left: %v", err)
+	}
+	restarted := liveCorePID(back) != pid
+	t.Logf("the removal closed bob's stream: %v; the full sync restarted the core: %v", revoked, restarted)
+	if revoked && restarted {
+		t.Fatal("a full sync that changed no user restarted a core that had already revoked the removed user")
+	}
+	if !revoked && !restarted {
+		t.Fatal("a full sync kept a core that could not revoke the removed user")
+	}
+	if _, err := receive(stream, 2*time.Second); err == nil {
+		t.Fatal("the removed user's stream is still open after the full sync")
+	}
+}
