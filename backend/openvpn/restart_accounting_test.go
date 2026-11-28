@@ -296,14 +296,19 @@ func newBillingEvHarness(t *testing.T) *evHarness {
 
 const evMB = 1 << 20
 
-func TestAManagementReconnectBillsAnOpenSessionOnce(t *testing.T) {
-	h := newBillingEvHarness(t)
+func userBilling(t *testing.T, b *Backend) (func(), map[string]int64) {
+	t.Helper()
 	billed := map[string]int64{}
-	read := func() {
-		for key, value := range readOpenVPN(t, h.b, common.StatType_UsersStat, "", true) {
+	return func() {
+		for key, value := range readOpenVPN(t, b, common.StatType_UsersStat, "", true) {
 			billed[key] += value
 		}
-	}
+	}, billed
+}
+
+func TestAManagementReconnectBillsAnOpenSessionOnce(t *testing.T) {
+	h := newBillingEvHarness(t)
+	read, billed := userBilling(t, h.b)
 
 	h.login(t, evTagA, "6", evAlice, evAlicePW)
 	evByteCount(t, h, evTagA, "6", 100*evMB, 10*evMB)
@@ -386,12 +391,7 @@ func TestAHandOverAfterAnInstanceRestartCarriesEveryByteOnce(t *testing.T) {
 
 func TestADrainAfterAManagementReconnectSettlesTheParkedSessionOnce(t *testing.T) {
 	h := newBillingEvHarness(t)
-	billed := map[string]int64{}
-	read := func() {
-		for key, value := range readOpenVPN(t, h.b, common.StatType_UsersStat, "", true) {
-			billed[key] += value
-		}
-	}
+	read, billed := userBilling(t, h.b)
 
 	h.login(t, evTagA, "6", evAlice, evAlicePW)
 	evByteCount(t, h, evTagA, "6", 100*evMB, 10*evMB)
@@ -410,4 +410,69 @@ func TestADrainAfterAManagementReconnectSettlesTheParkedSessionOnce(t *testing.T
 
 	expectOpenVPN(t, "billed after the drain settled a session parked by a reconnect", billed, ovTraffic(evAlice, evTagA, 153*evMB, 16*evMB))
 	expectOpenVPN(t, "after everything was read", readOpenVPN(t, h.b, common.StatType_UsersStat, "", true), map[string]int64{})
+}
+
+func TestTwoManagementReconnectsWithoutAByteCountBetweenThemBillTheSessionOnce(t *testing.T) {
+	h := newBillingEvHarness(t)
+	read, billed := userBilling(t, h.b)
+
+	h.login(t, evTagA, "7", evAlice, evAlicePW)
+	evByteCount(t, h, evTagA, "7", 50*evMB, 5*evMB)
+	read()
+	evReconnect(t, h, evTagA)
+	read()
+	evReconnect(t, h, evTagA)
+	read()
+	evByteCount(t, h, evTagA, "7", 53*evMB, 6*evMB)
+	read()
+	evDisconnect(t, h, evTagA, "7", 60*evMB, 8*evMB)
+	read()
+
+	expectOpenVPN(t, "billed across two back-to-back management reconnects", billed, ovTraffic(evAlice, evTagA, 60*evMB, 8*evMB))
+}
+
+func TestTwoManagementReconnectsAroundAReauthBillTheSessionOnce(t *testing.T) {
+	h := newBillingEvHarness(t)
+	read, billed := userBilling(t, h.b)
+
+	h.login(t, evTagA, "7", evAlice, evAlicePW)
+	evByteCount(t, h, evTagA, "7", 50*evMB, 5*evMB)
+	read()
+	evReconnect(t, h, evTagA)
+	read()
+	evByteCount(t, h, evTagA, "7", 53*evMB, 6*evMB)
+	read()
+	if got := h.reauth(t, evTagA, "7", "1", evAlice, evAlicePW); got != "auth" {
+		t.Fatalf("the REAUTH of the open session got %s", got)
+	}
+	evByteCount(t, h, evTagA, "7", 55*evMB, 6*evMB)
+	read()
+	evReconnect(t, h, evTagA)
+	read()
+	evByteCount(t, h, evTagA, "7", 58*evMB, 7*evMB)
+	read()
+	evDisconnect(t, h, evTagA, "7", 60*evMB, 8*evMB)
+	read()
+
+	expectOpenVPN(t, "billed across two management reconnects around a REAUTH", billed, ovTraffic(evAlice, evTagA, 60*evMB, 8*evMB))
+}
+
+func TestTwoInstanceRestartsWithoutANodeReadBetweenThemCarryEachByteOnce(t *testing.T) {
+	clearOpenVPNHandOver(t)
+	b := startFakeOpenVPN(t, handoverDir(t), []*common.User{handoverUser(ovAlice, ovPassword, ovTagA)}, ovTagA)
+
+	for generation := range 2 {
+		ctl := dialFakeControl(t, b, ovTagA)
+		ctl.connect(t, "1", ovAlice, ovPassword)
+		ctl.byteCount(t, "1", 100, 1000)
+		ctl.disconnectOnTerm(t, "1", 150, 1500)
+		waitForUserTotals(t, b, ovTagA, ovAlice, 100, 1000)
+		if err := b.Restart(); err != nil {
+			t.Fatalf("generation %d: Restart: %v", generation, err)
+		}
+		b.sampleUserStats()
+	}
+
+	expectOpenVPNRead(t, "after two restarts with no node read between them", b, ovTraffic(ovAlice, ovTagA, 300, 3000), ovTraffic(ovTagA, ovTagA, 300, 3000))
+	expectOpenVPNEmpty(t, "after everything was read", b)
 }
