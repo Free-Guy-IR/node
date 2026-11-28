@@ -1,0 +1,227 @@
+name: Linux evidence for the v0.8.26 billing tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GOTOOLCHAIN: auto
+      RELEASE_IMAGE: ghcr.io/free-guy-ir/node:ci-v0826-release@sha256:eb8dc6fa2b55ca4e4b03ddcbd007348b93a33e3eefe78816ff4405b3e5163afd
+      XRAY_TESTS: >-
+        TestAFullSyncThatChangesNoUserKeepsTheCoreItsConnectionsAndItsUnreadTraffic
+        TestEveryCoreRestartCarriesTheUnreadTrafficOverExactlyOnce
+        TestFullSyncsRacingStatsReadsAndUserPushesBillEveryByteOnce
+        TestAFullSyncRestartsTheCoreOnlyWhenItWouldServeOtherUsers
+        TestAFullSyncThatKeepsTheCoreStillReplacesTheWaitingUsers
+        TestAFullSyncAfterARemovalTheCoreCouldNotRevokeCutsTheRemovedUsersStream
+        TestTheUnrevokedMarkFollowsOnlyASuccessfulFallbackRemoval
+        TestBatchUpdatesAndCredentialSwapsOnAStockCoreMarkTheInbound
+        TestTheUnrevokedMarkLivesUntilTheFullSyncThatRestartsACoreThatCannotRevoke
+        TestACoreThatRevokesKeepsTheSkipAfterRemovalsAndRotations
+        TestAHealthRestartCancelsAUserSyncStuckPastTheGrace
+        TestAHealthRestartConfigSnapshotDoesNotRaceASyncUser
+        TestAHealthRestartDoesNotAbortABulkUpdateThatIsStillApplyingUsers
+        TestAHealthRestartDuringAFullSyncRestartsTheCoreWithTheSyncedUsers
+        TestAHealthRestartHoldsTheSyncLockUntilTheCoreAnswersAndItsContextEndsTheWait
+        TestAHealthRestartKeepsTheAccountsOfTheSyncItCancelled
+        TestAHealthRestartLeavesACoreThatAnswersAgainAndRestartsOneThatDoesNot
+        TestAHealthRestartPreemptsASilentFullSyncWhoseCallerAlreadyGaveUp
+        TestAHealthRestartQueuedBehindAFullSyncDoesNotRestartTheCoreTheSyncJustBroughtUp
+        TestAHealthRestartRacingASlowSyncAndNodePushesLosesNoUpdate
+        TestAHealthRestartRecoversACoreThatAUserSyncIsStuckOn
+        TestAHealthRestartRestartsACoreASyncReplacedThatDoesNotAnswer
+        TestAHealthRestartRestartsTheSilentCoreAFailedFullSyncLeftBehind
+        TestAHealthRestartStillRestartsACoreThatWasStoppedOrNeverReplaced
+        TestAHealthRestartThatCancelledASyncRestartsEvenIfTheCoreWasReplaced
+        TestAHealthRestartThatWaitedForASyncDoesNotReviveTheCoreAfterShutdown
+        TestAUserSyncShorterThanTheGraceIsNotCancelledByAHealthRestart
+        TestHealthRestartLeavesACoreThatAFullSyncReplaced
+        TestHealthRestartsCancellingStuckSyncsNeverLeaveTheCoreBehindTheNode
+        TestHealthRestartsRacingRemovalsAndReadersLeaveNoRemovedUserLive
+        TestHealthRestartsRacingUserSyncsNeverReplayAStaleConfig
+      OPENVPN_TESTS: >-
+        TestAnInstanceThatCrashesKeepsBillingItsUsersAndItsNodeTraffic
+        TestARestartedInstanceBillsTheFinalCountersOfItsOpenSessions
+        TestInstanceRestartsRacingStatsReadsAndSamplingBillEveryByteOnce
+        TestAHandOverAfterAnInstanceRestartCarriesEveryByteOnce
+        TestAManagementReconnectBillsAnOpenSessionOnce
+        TestASessionThatEndsAfterAManagementReconnectIsBilled
+        TestAConnectThatReusesAParkedClientIDIsANewSession
+        TestADrainAfterAManagementReconnectSettlesTheParkedSessionOnce
+        TestTwoManagementReconnectsWithoutAByteCountBetweenThemBillTheSessionOnce
+        TestTwoManagementReconnectsAroundAReauthBillTheSessionOnce
+        TestTwoInstanceRestartsWithoutANodeReadBetweenThemCarryEachByteOnce
+      EXPECTED_SKIPS: >-
+        TestTheUnrevokedMarkLivesUntilTheFullSyncThatRestartsACoreThatCannotRevoke/installed
+        TestACoreThatRevokesKeepsTheSkipAfterRemovalsAndRotations/stock
+
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.4"
+          check-latest: true
+
+      - name: Get project dependencies
+        run: make deps
+
+      - name: Keep the stock xray release as the second core
+        run: |
+          make install_xray
+          cp /usr/local/bin/xray "$RUNNER_TEMP/xray-stock"
+          "$RUNNER_TEMP/xray-stock" version
+          echo "XRAY_STOCK_EXECUTABLE_PATH=$RUNNER_TEMP/xray-stock" >> "$GITHUB_ENV"
+
+      - name: Take /usr/local/bin/xray out of the release image
+        run: |
+          docker pull --platform linux/amd64 "$RELEASE_IMAGE"
+          container=$(docker create --platform linux/amd64 "$RELEASE_IMAGE")
+          docker cp "$container:/usr/local/bin/xray" "$RUNNER_TEMP/xray-image"
+          docker rm "$container"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$RELEASE_IMAGE"
+          sudo install -m 0755 "$RUNNER_TEMP/xray-image" /usr/local/bin/xray
+          cmp "$RUNNER_TEMP/xray-image" /usr/local/bin/xray
+          sha256sum "$RUNNER_TEMP/xray-image" /usr/local/bin/xray "$RUNNER_TEMP/xray-stock" | tee "$RUNNER_TEMP/evidence.sha256"
+          /usr/local/bin/xray version
+          go version -m /usr/local/bin/xray | grep -E 'github.com/xtls/xray-core|github.com/gorilla/websocket|github.com/klauspost/compress|github.com/andybalholm/brotli'
+          go version -m /usr/local/bin/xray | grep -q 'github.com/gorilla/websocket[[:space:]]*v1.5.4-0.20240701034025-d67f41855da4'
+          echo "XRAY_EXECUTABLE_PATH=/usr/local/bin/xray" >> "$GITHUB_ENV"
+          {
+            echo "## The xray under test"
+            echo
+            echo "Image: ${RELEASE_IMAGE}"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/evidence.sha256"
+            /usr/local/bin/xray version | head -n 1
+            "$RUNNER_TEMP/xray-stock" version | head -n 1
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the billing, full-sync and health-restart tests under the race detector
+        env:
+          TEST_INTEGRATION: "true"
+          CGO_ENABLED: "1"
+        run: |
+          read -r -a xray_tests <<< "${XRAY_TESTS}"
+          read -r -a openvpn_tests <<< "${OPENVPN_TESTS}"
+          all=("${xray_tests[@]}" "${openvpn_tests[@]}")
+          pattern="^($(IFS='|'; echo "${all[*]}"))\$"
+          start=$(date +%s)
+          status=0
+          go test -race -count=1 -json -p 1 -timeout 60m -run "${pattern}" ./backend/xray/ ./backend/openvpn/ > "$RUNNER_TEMP/evidence.json" 2> "$RUNNER_TEMP/evidence.stderr" || status=$?
+          end=$(date +%s)
+          echo "${status}" > "$RUNNER_TEMP/evidence.status"
+          echo "$((end - start))" > "$RUNNER_TEMP/evidence.seconds"
+          echo "go test exited ${status} after $((end - start)) seconds"
+          cat "$RUNNER_TEMP/evidence.stderr"
+
+      - name: Render the results and judge every test
+        run: |
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+
+          temp = os.environ["RUNNER_TEMP"]
+          expected = {
+              "github.com/pasarguard/node/backend/xray": os.environ["XRAY_TESTS"].split(),
+              "github.com/pasarguard/node/backend/openvpn": os.environ["OPENVPN_TESTS"].split(),
+          }
+          allowed_skips = set(os.environ["EXPECTED_SKIPS"].split())
+          results = {}
+          elapsed = {}
+          outputs = collections.defaultdict(list)
+          with open(os.path.join(temp, "evidence.json"), encoding="utf-8") as stream, open(os.path.join(temp, "evidence.txt"), "w", encoding="utf-8") as text:
+              for raw in stream:
+                  try:
+                      event = json.loads(raw)
+                  except json.JSONDecodeError:
+                      text.write(raw)
+                      continue
+                  test = event.get("Test")
+                  package = event.get("Package", "")
+                  action = event.get("Action")
+                  if action == "output":
+                      text.write(event.get("Output", ""))
+                      if test:
+                          outputs[(package, test)].append(event.get("Output", ""))
+                  elif test and action in ("pass", "fail", "skip"):
+                      results[(package, test)] = action
+                      elapsed[(package, test)] = event.get("Elapsed", 0)
+          problems = []
+          rows = []
+          totals = collections.Counter()
+          for package, names in expected.items():
+              short = package.rsplit("/", 2)[-2] + "/" + package.rsplit("/", 1)[-1]
+              for name in names:
+                  result = results.get((package, name), "missing")
+                  subtests = sorted((test, outcome) for (owner, test), outcome in results.items() if owner == package and test.startswith(name + "/"))
+                  passed = sum(1 for _, outcome in subtests if outcome == "pass")
+                  skipped = sum(1 for _, outcome in subtests if outcome == "skip")
+                  totals[result] += 1
+                  if result != "pass":
+                      problems.append("%s %s: %s" % (short, name, result))
+                  for test, outcome in subtests:
+                      totals["subtest " + outcome] += 1
+                      if outcome == "fail":
+                          problems.append("%s %s: fail" % (short, test))
+                      elif outcome == "skip" and test not in allowed_skips:
+                          problems.append("%s %s: skipped" % (short, test))
+                      elif outcome != "skip" and test in allowed_skips:
+                          problems.append("%s %s: ran (%s) where this core must skip it" % (short, test, outcome))
+                  if any(test == name + "/installed" for test, _ in subtests) is False and any(test.endswith("/stock") for test, _ in subtests):
+                      problems.append("%s %s: no subtest ran the release image's xray" % (short, name))
+                  detail = ", ".join("%s %s" % (test[len(name) + 1:], outcome) for test, outcome in subtests)
+                  rows.append((short, name, result, elapsed.get((package, name), 0), passed, skipped, detail))
+          for allowed in sorted(allowed_skips):
+              key = ("github.com/pasarguard/node/backend/xray", allowed)
+              reasons = [line.strip() for line in outputs.get(key, []) if "_test.go:" in line]
+              reason = reasons[-1] if reasons else ""
+              print("expected skip %s: %s" % (allowed, reason or results.get(key, "missing")))
+          lines = ["## Results", "", "| package | test | result | seconds | subtests passed | subtests skipped | subtests |", "|---|---|---|---|---|---|---|"]
+          for short, name, result, seconds, passed, skipped, detail in rows:
+              lines.append("| %s | %s | %s | %.2f | %d | %d | %s |" % (short, name, result, seconds, passed, skipped, detail))
+          lines.append("")
+          lines.append("totals: " + ", ".join("%s %d" % item for item in sorted(totals.items())))
+          lines.append("go test exit status: " + open(os.path.join(temp, "evidence.status")).read().strip() + ", " + open(os.path.join(temp, "evidence.seconds")).read().strip() + " seconds")
+          report = "\n".join(lines) + "\n"
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(report)
+          with open(os.path.join(temp, "evidence.verdict"), "w", encoding="utf-8") as verdict:
+              verdict.write("\n".join(problems) if problems else "ok")
+          print("problems: %d" % len(problems))
+          for problem in problems:
+              print("  " + problem)
+          PY
+
+      - name: Keep the full logs
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-evidence-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/evidence.json
+            ${{ runner.temp }}/evidence.txt
+            ${{ runner.temp }}/evidence.stderr
+            ${{ runner.temp }}/evidence.status
+            ${{ runner.temp }}/evidence.seconds
+            ${{ runner.temp }}/evidence.sha256
+            ${{ runner.temp }}/evidence.verdict
+          if-no-files-found: error
+
+      - name: Fail on a failed, missing or unexpectedly skipped test
+        run: |
+          cat "$RUNNER_TEMP/evidence.verdict"
+          echo
+          test "$(cat "$RUNNER_TEMP/evidence.status")" = 0
+          test "$(cat "$RUNNER_TEMP/evidence.verdict")" = ok
