@@ -106,6 +106,8 @@ def dep(path, version):
 
 BROTLI = "github.com/andybalholm/brotli"
 COMPRESS = "github.com/klauspost/compress"
+GORILLA = "github.com/gorilla/websocket"
+GORILLA_FIXED = "v1.5.4-0.20240701034025-d67f41855da4"
 
 
 class BinaryChecks(unittest.TestCase):
@@ -118,17 +120,28 @@ class BinaryChecks(unittest.TestCase):
                     binary.write(b"\xff Go buildinf:\x08\x02\x00\x00" + buildinfo(deps) + b"\x00\x01\x02")
             return replay.check_binary(dockerfile, path)
 
-    def versions(self, brotli, compress):
-        deps = [dep(BROTLI, brotli), dep("github.com/google/btree", "v1.1.2"), dep(COMPRESS, compress)]
+    def versions(self, brotli, compress, gorilla=GORILLA_FIXED):
+        deps = [dep(BROTLI, brotli), dep("github.com/google/btree", "v1.1.2"), dep(GORILLA, gorilla), dep(COMPRESS, compress)]
         return self.check(deps, deps)
 
     def test_the_dockerfile_checks_the_binary_its_go_build_writes(self):
         checks = replay.binary_checks(dockerfile)
-        self.assertEqual(len(checks), 4)
+        self.assertEqual(len(checks), 6)
         for check in checks:
             self.assertIn(replay.BUILT_BINARY, check)
-        self.assertEqual([BROTLI.replace(".", "[.]") in check for check in checks], [True, True, False, False])
-        self.assertEqual([COMPRESS.replace(".", "[.]") in check for check in checks], [False, False, True, True])
+        self.assertEqual([BROTLI.replace(".", "[.]") in check for check in checks], [True, True, False, False, False, False])
+        self.assertEqual([COMPRESS.replace(".", "[.]") in check for check in checks], [False, False, True, True, False, False])
+        self.assertEqual([GORILLA.replace(".", "[.]") in check for check in checks], [False, False, False, False, True, True])
+
+    def test_the_chain_moves_gorilla_websocket_before_the_grpc_patch_and_checks_go_mod(self):
+        steps = replay.chain_steps(dockerfile)
+        start = steps.index("git apply --verbose /patches/xray-gorilla-websocket-mask-key.patch")
+        self.assertEqual(steps[start:start + 4], [
+            "git apply --verbose /patches/xray-gorilla-websocket-mask-key.patch",
+            'grep -q "github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4$" go.mod',
+            '! grep -q "github.com/gorilla/websocket v1.5.3" go.mod',
+            "git apply --verbose /patches/xray-grpc-1.83.2.patch",
+        ])
 
     def test_the_chain_ends_with_the_decompressor_and_reality_patches_and_their_go_mod_checks(self):
         self.assertEqual(replay.chain_steps(dockerfile)[-5:], [
@@ -170,18 +183,34 @@ class BinaryChecks(unittest.TestCase):
                 self.assertIsNotNone(self.versions(brotli, compress))
 
     def test_a_missing_module_fails(self):
-        self.assertIsNotNone(self.check([dep(COMPRESS, "v1.20.2")]))
-        self.assertIsNotNone(self.check([dep(BROTLI, "v1.2.7")]))
+        self.assertIsNotNone(self.check([dep(COMPRESS, "v1.20.2"), dep(GORILLA, GORILLA_FIXED)]))
+        self.assertIsNotNone(self.check([dep(BROTLI, "v1.2.7"), dep(GORILLA, GORILLA_FIXED)]))
+        self.assertIsNotNone(self.check([dep(BROTLI, "v1.2.7"), dep(COMPRESS, "v1.20.2")]))
+
+    def test_only_the_fixed_gorilla_websocket_commit_passes(self):
+        self.assertIsNone(self.versions("v1.2.7", "v1.20.2", GORILLA_FIXED))
+        for gorilla in [
+            "v1.5.3",
+            "v1.5.0",
+            "v1.4.2",
+            "v1.5.4-0.20240630000000-6426a30ef7f1",
+            "v1.5.4-0.20240701034025-d67f41855da5",
+        ]:
+            with self.subTest(gorilla=gorilla):
+                self.assertIsNotNone(self.versions("v1.2.7", "v1.20.2", gorilla))
 
     def test_one_copy_of_the_build_info_below_a_floor_fails(self):
-        good = [dep(BROTLI, "v1.2.7"), dep(COMPRESS, "v1.20.2")]
+        good = [dep(BROTLI, "v1.2.7"), dep(COMPRESS, "v1.20.2"), dep(GORILLA, GORILLA_FIXED)]
         self.assertIsNone(self.check(good, good))
-        self.assertIsNotNone(self.check(good, [dep(BROTLI, "v1.0.6"), dep(COMPRESS, "v1.20.2")]))
-        self.assertIsNotNone(self.check(good, [dep(BROTLI, "v1.2.7"), dep(COMPRESS, "v1.17.4")]))
+        self.assertIsNotNone(self.check(good, [dep(BROTLI, "v1.0.6"), dep(COMPRESS, "v1.20.2"), dep(GORILLA, GORILLA_FIXED)]))
+        self.assertIsNotNone(self.check(good, [dep(BROTLI, "v1.2.7"), dep(COMPRESS, "v1.17.4"), dep(GORILLA, GORILLA_FIXED)]))
+        self.assertIsNotNone(self.check(good, [dep(BROTLI, "v1.2.7"), dep(COMPRESS, "v1.20.2"), dep(GORILLA, "v1.5.3")]))
 
     def test_a_replaced_module_fails(self):
         replaced = "dep\t%s\tv1.2.7\n=>\t../brotli\t(devel)\t\n" % BROTLI
-        self.assertIsNotNone(self.check([replaced, dep(COMPRESS, "v1.20.2")]))
+        self.assertIsNotNone(self.check([replaced, dep(COMPRESS, "v1.20.2"), dep(GORILLA, GORILLA_FIXED)]))
+        replaced = "dep\t%s\t%s\n=>\t../websocket\t(devel)\t\n" % (GORILLA, GORILLA_FIXED)
+        self.assertIsNotNone(self.check([dep(BROTLI, "v1.2.7"), dep(COMPRESS, "v1.20.2"), replaced]))
 
 
 if __name__ == "__main__":

@@ -1000,6 +1000,10 @@ govulncheck v1.8.0 was run with `GOOS=linux` on `./main/...` of the pinned v26.3
   drift check matches only Xray's own advisories, not dependency advisories. A GO- id in the waiver file would be
   refused or reported as matching nothing.
 - The final gate re-runs govulncheck and prints this list.
+- GO-2026-6278 (gorilla/websocket client masks from `math/rand`) was symbol-reachable in the node module and in
+  the Xray binary on 2026-11-28. The node `go.mod` and `xray-gorilla-websocket-mask-key.patch` move both to the
+  fixed pseudo-version; see
+  [State on 2026-11-28](#state-on-2026-11-28-go-2026-6278-in-the-node-and-the-xray-build).
 
 ### State on 2026-11-15: the sing-box pin moves to `f92b2cdb67bc`
 
@@ -1145,6 +1149,48 @@ and, where a network is involved, on 127.0.0.1 only:
 - **Not covered.** No Linux host was used, so the MPTCP listener test and an `ss -HlM` count of MPTCP listeners run
   only in CI or on a lab Linux host; nothing was tried on a production host. The REALITY crypto/tls fixes that need
   REALITY `3c98159` or later, and with it Xray `0f127f9`, stay out while the hold lasts.
+
+### State on 2026-11-28: GO-2026-6278 in the node and the Xray build
+
+The vulnerability database last modified GO-2026-6278 on 2026-11-23. The govulncheck job of run `46173803375`
+(2026-11-28, branch `ci-v0826-billing`) fails on it, and the same scan of `main` (`92a8aa57afcf`, v0.8.25) fails
+locally the same way.
+
+**GO-2026-6278 (GHSA-w67g-5rqw-f597).** gorilla/websocket draws client frame masks from `math/rand`. Affected are
+versions below v1.5.1 and from v1.5.3 below `v1.5.4-0.20240701034025-d67f41855da4`; no gorilla tag after v1.5.3
+exists, so the fix is that pseudo-version, the one the database names. Upstream Xray `v26.11.9` and `main`
+(`ded8443fee25`) still require v1.5.3.
+
+- The node module required v1.5.3 through xray-core. govulncheck v1.8.0 reported 10 call paths, each through an
+  interface or function-value call (`io.Reader`, `io.Writer`, `io.Closer`, `http.Handler`, a `browser_dialer` init
+  closure) that the static call graph resolves to gorilla or to xray-core's websocket transport, for example
+  `Xray.GetOutboundsLatency` -> `cnc.Connection.Close` -> `websocket.connection.Close` -> `Conn.WriteControl`.
+  `go.mod` now requires the fixed pseudo-version. The Xray binary the image builds failed the same id at 24 call paths
+  in `make build_xray` plus `govulncheck -mode=binary`, a step CI never reached because the module step failed first;
+  `xray-gorilla-websocket-mask-key.patch` moves it too (see [the
+  deviation](#fork-deviation-gorillawebsocket-d67f41855da4-in-the-xray-build-patchesxray-gorilla-websocket-mask-keypatch)).
+  Both scans now report it nowhere, and `scripts/govulncheck_gate.py` passes with empty waiver files.
+- **Who masks.** Only a websocket client masks. A temporary test, run with `-coverpkg=github.com/gorilla/websocket`,
+  called the real `Xray.GetOutboundsLatency` while a real Xray child, the v1.5.3 build, probed a vless+ws outbound
+  through its observatory: the child sent masked client frames to a capture server, and `newMaskKey` ran 0 times in
+  the node process. In the same test binary a control test that dials with gorilla's `Dialer` ran it once. The node
+  reads latency from the child's `/debug/vars` over HTTP and never dials a websocket itself; the Xray child masks for
+  every ws outbound, observatory probes included.
+- **How weak the masks were.** The masks of the v1.5.3 build's first client frames, captured over three separate runs:
+  with `GODEBUG=randautoseed=0` the first mask was `76090e70` in every run, and the next two were `020bb56c` and
+  `0ca3d3af` in both runs that captured them, so they come from `math/rand`; with the image's own
+  `GODEBUG=multipathtcp=0` different masks every run, because go1.27.4 serves unseeded `math/rand` from the runtime's
+  ChaCha8 generator. The fixed build gives different masks every run in both settings. The image sets no other GODEBUG
+  and `scripts/toolchain_floor.sh` refuses one, so the shipped masks were not reproducible from outside; the defect
+  was real code, its practical reach was small.
+- **Nothing breaks.** On both builds the Xray websocket transport tests pass under `-race` (6 of 6, the fork's three
+  included), and two real Xray 26.3.27 processes carry 20 parallel vless+ws streams of 256 KiB each, echoed intact.
+  One visible change: a request to the ws path with `Connection: Upgrade` but no `websocket` token in `Upgrade`
+  gets 426 with `Upgrade: websocket` instead of 400; a plain request without the upgrade token still gets 400.
+  Upstream's `TestTLSOverWebSocket` scenario fails on both builds, because `xray-freedom-local-host.patch` refuses the
+  scenario's 127.0.0.1 target from a vmess inbound. `make test_xray_guards` with `XRAY_GUARD_ONLY` set to the new
+  patch's two diffs: the baseline passes, dropping the go.mod diff is caught by the chain and dropping the go.sum diff
+  by the build. CI runs the full replay.
 
 ### Not covered
 
@@ -1665,6 +1711,26 @@ shipped.
   has no Xray.
 - **Residual:** `.specify/memory/constitution.md` still names `Dockerfile.xray` in its 1.1.1 sync report, as a record of
   that amendment.
+
+### FORK DEVIATION: gorilla/websocket d67f41855da4 in the Xray build (patches/xray-gorilla-websocket-mask-key.patch)
+
+- **Why:** the held pin requires gorilla/websocket v1.5.3, whose `newMaskKey` uses `math/rand` (GO-2026-6278). No
+  gorilla release has the fix, so the patch moves `go.mod` and `go.sum` to `v1.5.4-0.20240701034025-d67f41855da4`, the
+  commit the Go vulnerability database names as fixed. No Go source changes.
+- **What else moves:** that commit is 14 commits after v1.5.3. For Xray: masks come from `crypto/rand`; a request with
+  `Connection: Upgrade` but no `websocket` token in `Upgrade` gets 426 instead of 400; the hijack goes through
+  `http.NewResponseController`, which returns the same connection for the `net/http` writer the ws inbound gets; the
+  dialer keeps its `NetDial` and `NetDialTLSContext` order; the proxy dialer moves to `golang.org/x/net/proxy`, which
+  Xray never reaches because it sets no `Dialer.Proxy`; Xray sets no `Upgrader.Subprotocols`, so the new subprotocol
+  order does not apply.
+- **Order:** applied after `xray-freedom-local-host.patch` and before `xray-grpc-1.83.2.patch`, in the Dockerfile and
+  in the `make build_xray` glob alike; no other patch touches its lines.
+- **Guards:** the chain greps the new requirement in `go.mod` and refuses a remaining v1.5.3 line; after `go build`
+  the stage reads the binary's build info and fails unless every gorilla/websocket `dep` line is the fixed
+  pseudo-version.
+- **Evidence:** see [State on 2026-11-28](#state-on-2026-11-28-go-2026-6278-in-the-node-and-the-xray-build).
+- **Upstream:** Xray `v26.11.9` and `main` (`ded8443fee25`) still require v1.5.3, so no upstream commit carries this.
+- **Retire when:** the pin moves to an Xray release that requires the fix or a newer gorilla/websocket.
 
 ## The drift check
 

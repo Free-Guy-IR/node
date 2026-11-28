@@ -75,6 +75,7 @@ COPY patches/xray-dns-long-domain.patch /patches/xray-dns-long-domain.patch
 COPY patches/xray-dokodemo-unix-socket.patch /patches/xray-dokodemo-unix-socket.patch
 COPY patches/xray-freedom-local-host.patch /patches/xray-freedom-local-host.patch
 COPY patches/xray-freedom-private-guard.patch /patches/xray-freedom-private-guard.patch
+COPY patches/xray-gorilla-websocket-mask-key.patch /patches/xray-gorilla-websocket-mask-key.patch
 COPY patches/xray-grpc-1.83.2.patch /patches/xray-grpc-1.83.2.patch
 COPY patches/xray-http-100-continue.patch /patches/xray-http-100-continue.patch
 COPY patches/xray-listener-mptcp-off.patch /patches/xray-listener-mptcp-off.patch
@@ -153,6 +154,9 @@ RUN git init -q . \
  && grep -qF "func (r *Router) MatchingRule(ctx routing.Context) (string, string, bool) {" app/router/private_target_match.go \
  && grep -qF "rule, _, err := r.pickRouteInternal(ctx)" app/router/private_target_match.go \
  && grep -qF "func TestAUserInboundCannotReachAPrivateListenerThroughFreedom" proxy/freedom/private_target_refusal_test.go \
+ && git apply --verbose /patches/xray-gorilla-websocket-mask-key.patch \
+ && grep -q "github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4$" go.mod \
+ && ! grep -q "github.com/gorilla/websocket v1.5.3" go.mod \
  && git apply --verbose /patches/xray-grpc-1.83.2.patch \
  && grep -q "google.golang.org/grpc v1.83.2$" go.mod \
  && grep -q "golang.org/x/net v0.58.0$" go.mod \
@@ -305,7 +309,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
  && grep -aqE "^dep[[:space:]]github[.]com/andybalholm/brotli[[:space:]]v1[.](2[.]([7-9]|[1-9][0-9]+)|([3-9]|[1-9][0-9]+)[.][0-9]+)[[:space:]]" /out/xray \
  && test "$(grep -ac '^dep[[:space:]]github[.]com/andybalholm/brotli[[:space:]]' /out/xray)" = "$(grep -acE '^dep[[:space:]]github[.]com/andybalholm/brotli[[:space:]]v1[.](2[.]([7-9]|[1-9][0-9]+)|([3-9]|[1-9][0-9]+)[.][0-9]+)[[:space:]]' /out/xray)" \
  && grep -aqE "^dep[[:space:]]github[.]com/klauspost/compress[[:space:]]v1[.](20[.]([2-9]|[1-9][0-9]+)|(2[1-9]|[3-9][0-9]|[1-9][0-9][0-9]+)[.][0-9]+)[[:space:]]" /out/xray \
- && test "$(grep -ac '^dep[[:space:]]github[.]com/klauspost/compress[[:space:]]' /out/xray)" = "$(grep -acE '^dep[[:space:]]github[.]com/klauspost/compress[[:space:]]v1[.](20[.]([2-9]|[1-9][0-9]+)|(2[1-9]|[3-9][0-9]|[1-9][0-9][0-9]+)[.][0-9]+)[[:space:]]' /out/xray)"
+ && test "$(grep -ac '^dep[[:space:]]github[.]com/klauspost/compress[[:space:]]' /out/xray)" = "$(grep -acE '^dep[[:space:]]github[.]com/klauspost/compress[[:space:]]v1[.](20[.]([2-9]|[1-9][0-9]+)|(2[1-9]|[3-9][0-9]|[1-9][0-9][0-9]+)[.][0-9]+)[[:space:]]' /out/xray)" \
+ && grep -aq "^dep[[:space:]]github[.]com/gorilla/websocket[[:space:]]v1[.]5[.]4-0[.]20240701034025-d67f41855da4[[:space:]]" /out/xray \
+ && test "$(grep -ac '^dep[[:space:]]github[.]com/gorilla/websocket[[:space:]]' /out/xray)" = "$(grep -ac '^dep[[:space:]]github[.]com/gorilla/websocket[[:space:]]v1[.]5[.]4-0[.]20240701034025-d67f41855da4[[:space:]]' /out/xray)"
 
 FROM --platform=$BUILDPLATFORM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS geo-assets
 
