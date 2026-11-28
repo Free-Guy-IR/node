@@ -309,7 +309,7 @@ func newEvHarness(t *testing.T, gate func(tag, username string), tags ...string)
 				return email, maxConcurrent, ok
 			}
 		}
-		mgmt := newManagementClient(tag, server.path, authenticate)
+		mgmt := instance.newManagement(server.path, authenticate)
 		ctx, cancel := context.WithTimeout(context.Background(), evWait)
 		err = mgmt.Connect(ctx)
 		cancel()

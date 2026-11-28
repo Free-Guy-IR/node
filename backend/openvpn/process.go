@@ -157,6 +157,12 @@ func (p *instanceProcess) managementClient() *ManagementClient {
 	return p.mgmt
 }
 
+func (p *instanceProcess) newManagement(socketPath string, authenticate func(username, password string) (string, uint32, bool)) *ManagementClient {
+	mgmt := newManagementClient(p.tag, socketPath, authenticate)
+	mgmt.reconnected = p.enforceAuthorized
+	return mgmt
+}
+
 func (p *instanceProcess) retire(mgmt *ManagementClient) {
 	if mgmt == nil {
 		return
@@ -297,7 +303,7 @@ func (p *instanceProcess) Start() error {
 	connectCtx, connectCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer connectCancel()
 
-	mgmt := newManagementClient(p.tag, p.managementSocketPath(), p.auth.authenticate)
+	mgmt := p.newManagement(p.managementSocketPath(), p.auth.authenticate)
 	if err := mgmt.Connect(connectCtx); err != nil {
 		tail := p.logs.tail(p.startupLogSize)
 		failure := p.LatestStartupFailure()

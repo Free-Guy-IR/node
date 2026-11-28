@@ -71,6 +71,16 @@ type ManagementClient struct {
 	sessionStats map[string]ClientStats
 	closedTotals map[string]ClientStats
 	parked       map[string]parkedSession
+
+	reconnected func()
+}
+
+type refusedCommand struct {
+	reply string
+}
+
+func (r refusedCommand) Error() string {
+	return r.reply
 }
 
 type clientIdentity struct {
@@ -271,6 +281,9 @@ func (m *ManagementClient) readLoop(conn net.Conn, r *bufio.Reader) {
 
 		m.setConn(newConn)
 		conn, r = newConn, newR
+		if m.reconnected != nil {
+			go m.reconnected()
+		}
 	}
 }
 
@@ -349,7 +362,7 @@ func (m *ManagementClient) handleReplyLine(line string) {
 	pc.lines = append(pc.lines, line)
 	if strings.HasPrefix(line, "SUCCESS:") || strings.HasPrefix(line, "ERROR:") || line == "END" {
 		if strings.HasPrefix(line, "ERROR:") {
-			pc.err = errors.New(line)
+			pc.err = refusedCommand{reply: line}
 		}
 		m.stateMu.Lock()
 		if m.pending == pc {
@@ -780,20 +793,52 @@ func (m *ManagementClient) Kill(cid string) error {
 // next time.
 func (m *ManagementClient) EnforceAuthorized(isAuthorized func(username string) bool) {
 	m.stateMu.Lock()
-	type victim struct{ cid, username string }
+	type victim struct {
+		cid, username string
+		parked        bool
+	}
 	var victims []victim
 	for cid, id := range m.cidIdentity {
 		if !isAuthorized(id.username) {
-			victims = append(victims, victim{cid, id.username})
+			victims = append(victims, victim{cid, id.username, false})
+		}
+	}
+	for cid, session := range m.parked {
+		if _, identified := m.cidIdentity[cid]; identified {
+			continue
+		}
+		if !isAuthorized(session.identity.username) {
+			victims = append(victims, victim{cid, session.identity.username, true})
 		}
 	}
 	m.stateMu.Unlock()
 
 	for _, v := range victims {
-		if err := m.Kill(v.cid); err != nil {
-			log.Printf("openvpn[%s]: failed to disconnect revoked user %q (cid=%s): %v", m.tag, v.username, v.cid, err)
+		err := m.Kill(v.cid)
+		if err == nil {
+			continue
 		}
+		if v.parked && errors.As(err, &refusedCommand{}) {
+			m.forgetParked(v.cid)
+			continue
+		}
+		log.Printf("openvpn[%s]: failed to disconnect revoked user %q (cid=%s): %v", m.tag, v.username, v.cid, err)
 	}
+}
+
+func (m *ManagementClient) forgetParked(cid string) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	if _, identified := m.cidIdentity[cid]; identified {
+		return
+	}
+	session, parked := m.parked[cid]
+	if !parked {
+		return
+	}
+	m.addClosedLocked(session.identity.email, m.uncountedLocked(cid))
+	delete(m.sessionStats, cid)
+	delete(m.parked, cid)
 }
 
 // Status returns the raw "status 2" dump, for debugging/health checks.
