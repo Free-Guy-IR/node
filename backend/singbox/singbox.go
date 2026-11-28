@@ -41,6 +41,7 @@ type SingBox struct {
 	batch   *singBoxPendingBatch
 
 	inbounds inboundLedger
+	users    userCarry
 }
 
 var errShutDown = errors.New("sing-box has been shut down")
@@ -141,6 +142,7 @@ func (s *SingBox) Restart() error {
 }
 
 func (s *SingBox) restartCoreWithConfig(cfg *Config) error {
+	s.carryUnreadCounters()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.shutDown {

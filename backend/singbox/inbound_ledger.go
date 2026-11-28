@@ -81,6 +81,22 @@ func (l *inboundLedger) collect(ctx context.Context, client *api.Client, consume
 	return api.BuildStatResponse(collected), nil
 }
 
+func (l *inboundLedger) keep(ctx context.Context, client *api.Client) error {
+	if client == nil || client.StatsServiceClient == nil {
+		return errLedgerNoClient
+	}
+
+	drained, err := client.DrainInboundCounters(ctx)
+	if err != nil {
+		return err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.credit(drained)
+	return nil
+}
+
 func (l *inboundLedger) credit(drained []*statscmd.Stat) {
 	for i := range l.pending {
 		if l.pending[i] == nil {
