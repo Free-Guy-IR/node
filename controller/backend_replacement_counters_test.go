@@ -273,8 +273,113 @@ func waitUntilTrue(t *testing.T, what string, done func() bool) {
 	}
 }
 
-func TestResetReadsRacingBackendReplacementsBillEveryByteOnce(t *testing.T) {
+type racingReplacements struct {
+	request  *common.Backend
+	user     string
+	outbound string
+	download func(t *testing.T, size int) int64
+}
+
+func billEveryByteOnceAcrossRacingReplacements(t *testing.T, c *Controller, race racingReplacements) int64 {
+	t.Helper()
 	orders := []string{"reads drain the core first", "reads and replacement start together", "replacement unpublishes the old backend first"}
+	userKey, outboundKey := race.user+"|downlink", race.outbound+"|downlink"
+	var moved int64
+	for round, order := range append(orders, orders...) {
+		size := race.download(t, (4+round*2)<<20)
+		moved += size
+
+		var mu sync.Mutex
+		billed := map[string]int64{}
+		reads := 0
+		bill := func(values map[string]int64) {
+			mu.Lock()
+			defer mu.Unlock()
+			for key, value := range values {
+				billed[key] += value
+			}
+			reads++
+		}
+		billedSoFar := func(key string) int64 {
+			mu.Lock()
+			defer mu.Unlock()
+			return billed[key]
+		}
+
+		stop := make(chan struct{})
+		var readers sync.WaitGroup
+		startReaders := func() {
+			for _, statType := range []common.StatType{common.StatType_UsersStat, common.StatType_UsersStat, common.StatType_UsersStat, common.StatType_Outbounds, common.StatType_Outbounds} {
+				readers.Add(1)
+				go func() {
+					defer readers.Done()
+					for {
+						select {
+						case <-stop:
+							return
+						default:
+						}
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						values, err := nodeCounters(ctx, c, statType, true)
+						cancel()
+						if err == nil {
+							bill(values)
+						}
+						time.Sleep(300 * time.Microsecond)
+					}
+				}()
+			}
+		}
+		replaced := make(chan error, 1)
+		startReplacement := func() {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+				defer cancel()
+				replaced <- c.ReplaceBackend(ctx, race.request)
+			}()
+		}
+
+		var billedBeforeReplacement int64
+		switch round % len(orders) {
+		case 0:
+			startReaders()
+			waitUntilTrue(t, "the racing reads drained the old core", func() bool {
+				return billedSoFar(userKey) == size && billedSoFar(outboundKey) == size
+			})
+			billedBeforeReplacement = billedSoFar(userKey)
+			startReplacement()
+		case 1:
+			startReplacement()
+			startReaders()
+		case 2:
+			startReplacement()
+			waitUntilTrue(t, "the replacement unpublished the old backend", func() bool { return c.Backend() == nil })
+			startReaders()
+		}
+		if err := <-replaced; err != nil {
+			t.Fatalf("ReplaceBackend in round %d: %v", round, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		close(stop)
+		readers.Wait()
+		bill(mustNodeCounters(t, c, common.StatType_UsersStat, true))
+		bill(mustNodeCounters(t, c, common.StatType_Outbounds, true))
+
+		mu.Lock()
+		thisRound := map[string]int64{}
+		for key, value := range billed {
+			thisRound[key] = value
+		}
+		total := reads
+		mu.Unlock()
+		t.Logf("%s: %d reset reads billed %d user bytes, %d of them before the replacement began", order, total, thisRound[userKey], billedBeforeReplacement)
+		expectNodeCounters(t, order+": users billed", countersOf(thisRound, race.user), map[string]int64{userKey: size})
+		expectNodeCounters(t, order+": outbounds billed", countersOf(thisRound, race.outbound), map[string]int64{outboundKey: size})
+	}
+	return moved
+}
+
+func TestResetReadsRacingBackendReplacementsBillEveryByteOnce(t *testing.T) {
 	for name, binary := range xrayBinariesForReplacement(t) {
 		t.Run(name, func(t *testing.T) {
 			host := replacementTrafficHost(t)
@@ -284,97 +389,14 @@ func TestResetReadsRacingBackendReplacementsBillEveryByteOnce(t *testing.T) {
 			c := startReplacementController(t, binary)
 			replaceBackend(t, c, request)
 
-			for round, order := range append(orders, orders...) {
-				size := int64((4 + round*2) << 20)
-				downloadThroughNode(t, host, inboundPort, aliceID, int(size))
-
-				var mu sync.Mutex
-				billed := map[string]int64{}
-				reads := 0
-				bill := func(values map[string]int64) {
-					mu.Lock()
-					defer mu.Unlock()
-					for key, value := range values {
-						billed[key] += value
-					}
-					reads++
-				}
-				billedSoFar := func(key string) int64 {
-					mu.Lock()
-					defer mu.Unlock()
-					return billed[key]
-				}
-
-				stop := make(chan struct{})
-				var readers sync.WaitGroup
-				startReaders := func() {
-					for _, statType := range []common.StatType{common.StatType_UsersStat, common.StatType_UsersStat, common.StatType_UsersStat, common.StatType_Outbounds, common.StatType_Outbounds} {
-						readers.Add(1)
-						go func() {
-							defer readers.Done()
-							for {
-								select {
-								case <-stop:
-									return
-								default:
-								}
-								ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-								values, err := nodeCounters(ctx, c, statType, true)
-								cancel()
-								if err == nil {
-									bill(values)
-								}
-								time.Sleep(300 * time.Microsecond)
-							}
-						}()
-					}
-				}
-				replaced := make(chan error, 1)
-				startReplacement := func() {
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-						defer cancel()
-						replaced <- c.ReplaceBackend(ctx, request)
-					}()
-				}
-
-				var billedBeforeReplacement int64
-				switch round % len(orders) {
-				case 0:
-					startReaders()
-					waitUntilTrue(t, "the racing reads drained the old core", func() bool {
-						return billedSoFar("1.alice|downlink") == size && billedSoFar("direct|downlink") == size
-					})
-					billedBeforeReplacement = billedSoFar("1.alice|downlink")
-					startReplacement()
-				case 1:
-					startReplacement()
-					startReaders()
-				case 2:
-					startReplacement()
-					waitUntilTrue(t, "the replacement unpublished the old backend", func() bool { return c.Backend() == nil })
-					startReaders()
-				}
-				if err := <-replaced; err != nil {
-					t.Fatalf("ReplaceBackend in round %d: %v", round, err)
-				}
-				time.Sleep(100 * time.Millisecond)
-				close(stop)
-				readers.Wait()
-				bill(mustNodeCounters(t, c, common.StatType_UsersStat, true))
-				bill(mustNodeCounters(t, c, common.StatType_Outbounds, true))
-
-				mu.Lock()
-				thisRound := map[string]int64{}
-				for key, value := range billed {
-					thisRound[key] = value
-				}
-				total := reads
-				mu.Unlock()
-				t.Logf("%s: %d reset reads billed %d user bytes, %d of them before the replacement began", order, total, thisRound["1.alice|downlink"], billedBeforeReplacement)
-				expectNodeCounters(t, order+": users billed", countersOf(thisRound, "1.alice"), map[string]int64{"1.alice|downlink": size})
-				expectNodeCounters(t, order+": outbounds billed", countersOf(thisRound, "direct"), map[string]int64{"direct|downlink": size})
-			}
+			billEveryByteOnceAcrossRacingReplacements(t, c, racingReplacements{
+				request:  request,
+				user:     "1.alice",
+				outbound: "direct",
+				download: func(t *testing.T, size int) int64 {
+					return downloadThroughNode(t, host, inboundPort, aliceID, size)
+				},
+			})
 		})
 	}
 }
