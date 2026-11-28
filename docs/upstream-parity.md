@@ -1192,6 +1192,38 @@ exists, so the fix is that pseudo-version, the one the database names. Upstream 
   patch's two diffs: the baseline passes, dropping the go.mod diff is caught by the chain and dropping the go.sum diff
   by the build. CI runs the full replay.
 
+### State on 2026-11-28: the drift items of 2026-11-24
+
+The scheduled drift run on `main` (`92a8aa57afcf`, v0.8.25) has been red since 2026-11-24. Run `46147135863` of
+2026-11-28 lists 19 unported items and no node commit among them; a local run on `92a8aa5` the same day lists the same
+19. Every item is decided in `.github/upstream-waivers.txt`:
+
+| item | verdict |
+|---|---|
+| Xray `862e59a2f2f8` (#7482, TUN files and `wfp_leak.go` renamed) | `pending` until 2026-12-12: on Xray `main` only, in no tag; held under the release-only rule, and its waiver says unreleased, so it turns `UNPORTED` the day a release carries it. Expected verdict `not-applicable`: TUN code the pin does not have |
+| Xray `dfad7776ee00` (`SECURITY.md` exceptions) | `pending` until 2026-12-12, on the same terms; no code |
+| sing-box `060f54a9a57c`, `298d6b7e3652`, `97f996fac099` | `not-applicable`: cronet-go (naive outbound), DHCP DNS and Snell are not in the build; `go list -deps ./cmd/sing-box` at `f92b2cdb67bc` with `SINGBOX_TAGS` for linux/amd64 lists no cronet, dhcp or snell package |
+| sing-box `3b4ea5cc8349`, `ef3c5a4f0a4d`, `9e27f3413b08` | `not-applicable`: the code they change (`store_darwin.go`, the interface-follow listener, the direct outbound's own `ping.NewPort`) is not in the 1.13 build; its ICMP flows go through sing-tun v0.8.15's 1024-entry, timed `DirectRouteMapping` |
+| sing-box `fde8bf924955` | `not-applicable`: bbolt is opened only for `experimental.cache_file`, which the node never sets (the ground of `474aa5b5`) |
+| sing-box `e012b572121c` | `superseded`: it only moves x/crypto, x/mod, x/net, x/text and x/tools, and the fork already requires newer versions of all five |
+| sing-box `b3548ad89d35`, `ef408a1e10bd`, `c95deb2ee86d`, `f0fbf236f83e` | `pending` until 2026-12-10 with the 1.14 move: the pre-fix code ships, and only panel-supplied config (a tproxy inbound, a vless or trojan outbound with TLS disabled, `rule_set` rules) reaches it |
+| sing-box `bb9fdd5cf158`, `f1a71152bad4`, `f6b7c85ca215` | `pending` until 2026-12-10 with the 1.14 move, and reachable through inbound types `backend/singbox` manages, found by reading the code and not reproduced: the legacy `RoutePacketConnection` of the shadowsocks inbound leaves a goroutine blocked after a routing error; `bufio.CachedConn` (trojan, tuic, sniffing) can release its buffer under a racing Read; UDP-over-TCP (vless, vmess, tuic, shadowsocks) does not release payload buffers on non-vectorised connections |
+| sing-box `v1.14.5` (`a6844a780ba1`), `v1.14.6` (`a713aee3058f`) | `pending` until 2026-12-10: the 1.14 line, and not a legal target, because both require sing-quic `v0.7.2-0.20261126024618-6fa4bb84d0bd`, a commit in no sing-quic release (newest `v0.7.1`) |
+
+- All 15 sing-box commits are in the tags `v1.14.5` and `v1.14.6` of 2026-11-27, so none of them is unreleased.
+  `oldstable` has no release after `v1.13.21`, so there is no 1.13 release to move to.
+- **Port first.** `bb9fdd5c` changes only sing-box's `route/route.go`; a port is a Free-Guy-IR/sing-box commit and a
+  `SINGBOX_COMMIT` move whose node commit carries the `Upstream:` line. The `f1a71152` and `f6b7c85c` fixes live in
+  sagernet/sing (`dcc5d99d7554`, `88ca72637655`), which no sing tag contains, so porting them means carrying sing in
+  the fork. Either is due before a sing-box node with a shadowsocks, trojan, tuic, vless or vmess inbound is turned on
+  ahead of the 1.14 move.
+- The rest of the two releases rides on their release rows: `b384461e` (shadowsocks users misattributed after user
+  updates) is already handled by the fork's `inbounduser.Identity`, the Hysteria2 and QUIC changes only move sing-quic
+  to 0.7.2 pseudo-versions and sagernet/quic-go to `v0.61.0-sing-box-mod` builds, `9766191e` touches only
+  sing-shadowsocks2's client side, and v1.14.6's `5c03f548` bounds the http and mixed inbound headers, which the node
+  does not manage (the ground of `bea01fe8`).
+- The run's notes about 34 waivers that match nothing were left alone; they do not change the exit code.
+
 ### Not covered
 
 - **SagerNet/sing, sing-vmess, grpc-go and other Go dependencies.** The sing-box fork vendors or requires them. The
