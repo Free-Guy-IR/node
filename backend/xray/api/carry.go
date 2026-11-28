@@ -27,6 +27,28 @@ func (c *counterCarry) keep(stats []*command.Stat) {
 	}
 }
 
+func (c *counterCarry) take() map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	values := c.values
+	c.values = nil
+	return values
+}
+
+func (c *counterCarry) adopt(values map[string]int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name, value := range values {
+		if value == 0 {
+			continue
+		}
+		if c.values == nil {
+			c.values = make(map[string]int64)
+		}
+		c.values[name] += value
+	}
+}
+
 func (c *counterCarry) merge(pattern string, live []*command.Stat, reset bool) []*command.Stat {
 	c.mu.Lock()
 	defer c.mu.Unlock()

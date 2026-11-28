@@ -48,6 +48,11 @@ type DegradableBackend interface {
 	StartupDegradation() StartupDegradation
 }
 
+type UnreadCounterCarrier interface {
+	TakeUnreadCounters() map[string]int64
+	AdoptUnreadCounters(map[string]int64)
+}
+
 type ConfigKey struct{}
 
 type UsersKey struct{}

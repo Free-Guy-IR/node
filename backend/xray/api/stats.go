@@ -60,6 +60,14 @@ func (x *XrayHandler) CarryUnreadCounters(ctx context.Context) error {
 	return nil
 }
 
+func (x *XrayHandler) TakeCarriedCounters() map[string]int64 {
+	return x.carry.take()
+}
+
+func (x *XrayHandler) AdoptCarriedCounters(values map[string]int64) {
+	x.carry.adopt(values)
+}
+
 func (x *XrayHandler) GetUserOnlineStats(ctx context.Context, email string) (*common.OnlineStatResponse, error) {
 	if email == "" {
 		return nil, errors.New("email required")
