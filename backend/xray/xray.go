@@ -221,11 +221,14 @@ func (x *Xray) restartLocked(ctx context.Context) error {
 }
 
 func (x *Xray) restartCoreWithConfig(config *Config) error {
-	x.carryUnreadCounters()
+	answered := x.carryUnreadCounters()
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.shutDown {
 		return errShutDown
+	}
+	if answered {
+		x.carryUnreadCounters()
 	}
 	if x.restartCore != nil {
 		return x.restartCore(config)
@@ -244,21 +247,23 @@ func (x *Xray) coreAnswers(ctx context.Context) bool {
 	return x.handler != nil && x.coreRunning() && x.probe(ctx) == nil
 }
 
-func (x *Xray) carryUnreadCounters() {
+func (x *Xray) carryUnreadCounters() bool {
 	x.drainMu.Lock()
 	defer x.drainMu.Unlock()
-	x.drainUnreadCounters()
+	return x.drainUnreadCounters()
 }
 
-func (x *Xray) drainUnreadCounters() {
+func (x *Xray) drainUnreadCounters() bool {
 	if x.handler == nil || !x.coreRunning() {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), counterCarryTimeout)
 	defer cancel()
 	if err := x.handler.CarryUnreadCounters(ctx); err != nil {
 		log.Printf("the unread traffic counters could not be read before the xray restart and are lost with the old core: %v", err)
+		return false
 	}
+	return true
 }
 
 func (x *Xray) TakeUnreadCounters() map[string]int64 {
