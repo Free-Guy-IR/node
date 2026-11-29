@@ -43,9 +43,10 @@ func loopbackPortsFree(first, count int) bool {
 	return true
 }
 
-func singBoxAPIPort(t *testing.T) int {
+func singBoxAPIPorts(t *testing.T) (int, int) {
 	t.Helper()
-	return loopbackPortsBelowTheEphemeralRange(t, 2)
+	first := loopbackPortsBelowTheEphemeralRange(t, 2)
+	return first, first + 1
 }
 
 func TestTestPortsStayBelowTheEphemeralRangeAndAreFree(t *testing.T) {
@@ -64,12 +65,17 @@ func TestTestPortsStayBelowTheEphemeralRangeAndAreFree(t *testing.T) {
 		t.Logf("ephemeral range %s, test port band [%d, %d)", strings.Join(fields, "-"), lowestTestPort, lowestTestPort+testPortSpan)
 	}
 	for range 50 {
-		port := singBoxAPIPort(t)
-		if port < lowestTestPort || port+1 >= lowestTestPort+testPortSpan {
-			t.Fatalf("API port pair %d,%d is outside [%d, %d)", port, port+1, lowestTestPort, lowestTestPort+testPortSpan)
+		statsPort, clashPort := singBoxAPIPorts(t)
+		for _, port := range []int{statsPort, clashPort} {
+			if port < lowestTestPort || port >= lowestTestPort+testPortSpan {
+				t.Fatalf("API port %d is outside [%d, %d)", port, lowestTestPort, lowestTestPort+testPortSpan)
+			}
+			if !loopbackPortsFree(port, 1) {
+				t.Fatalf("API port %d is not free", port)
+			}
 		}
-		if !loopbackPortsFree(port, 2) {
-			t.Fatalf("API port pair %d,%d is not free", port, port+1)
+		if statsPort == clashPort {
+			t.Fatalf("the stats and clash API ports are both %d", statsPort)
 		}
 	}
 	held, err := net.Listen("tcp4", "127.0.0.1:0")

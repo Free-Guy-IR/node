@@ -137,7 +137,8 @@ func startVlessSingBox(t *testing.T, users ...*common.User) (*SingBox, int) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	sb, err := New(ctx, sbConfig, users, singBoxAPIPort(t), &config.Config{
+	statsPort, clashPort := singBoxAPIPorts(t)
+	sb, err := New(ctx, sbConfig, users, statsPort, clashPort, &config.Config{
 		SingBoxExecutablePath: bin,
 		GeneratedConfigPath:   t.TempDir(),
 		LogBufferSize:         1000,

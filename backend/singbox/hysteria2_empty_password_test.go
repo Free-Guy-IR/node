@@ -26,7 +26,7 @@ func hy2AndVlessUser(email, pw string) *common.User {
 func generatedNames(t *testing.T, cfg *Config) (map[string][]string, []string) {
 	t.Helper()
 
-	if err := cfg.ApplyAPI(18090); err != nil {
+	if err := cfg.ApplyAPI(18090, 18091); err != nil {
 		t.Fatal(err)
 	}
 	data, err := cfg.ToBytes()

@@ -37,7 +37,7 @@ func TestLiveSmoke_ConcurrentSyncUserCoalescesIntoOneRestart(t *testing.T) {
 	certPath, keyPath := writeSelfSignedCert(t, dir)
 
 	hyPort := freeUDPPort(t)
-	apiPort := singBoxAPIPort(t)
+	apiPort, clashPort := singBoxAPIPorts(t)
 
 	raw := fmt.Sprintf(`{
 		"log": {"level": "debug"},
@@ -67,7 +67,7 @@ func TestLiveSmoke_ConcurrentSyncUserCoalescesIntoOneRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	sb, err := New(ctx, sbConfig, nil, apiPort, cfg)
+	sb, err := New(ctx, sbConfig, nil, apiPort, clashPort, cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -174,7 +174,7 @@ func TestQueueUser_TightSequentialCallsCoalesceIntoOneRestart(t *testing.T) {
 	certPath, keyPath := writeSelfSignedCert(t, dir)
 
 	hyPort := freeUDPPort(t)
-	apiPort := singBoxAPIPort(t)
+	apiPort, clashPort := singBoxAPIPorts(t)
 
 	raw := fmt.Sprintf(`{
 		"log": {"level": "debug"},
@@ -204,7 +204,7 @@ func TestQueueUser_TightSequentialCallsCoalesceIntoOneRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	sb, err := New(ctx, sbConfig, nil, apiPort, cfg)
+	sb, err := New(ctx, sbConfig, nil, apiPort, clashPort, cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -268,7 +268,7 @@ func TestSyncUser_UnchangedUserSetSkipsRestart(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := writeSelfSignedCert(t, dir)
 	hyPort := freeUDPPort(t)
-	apiPort := singBoxAPIPort(t)
+	apiPort, clashPort := singBoxAPIPorts(t)
 
 	raw := fmt.Sprintf(`{
 		"log": {"level": "debug"},
@@ -295,7 +295,7 @@ func TestSyncUser_UnchangedUserSetSkipsRestart(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	sb, err := New(ctx, sbConfig, nil, apiPort, cfg)
+	sb, err := New(ctx, sbConfig, nil, apiPort, clashPort, cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}

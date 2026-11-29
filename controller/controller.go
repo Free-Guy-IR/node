@@ -201,7 +201,7 @@ func (c *Controller) buildBackend(ctx context.Context, b *common.Backend, apiPor
 		if err != nil {
 			return nil, err
 		}
-		return singbox.New(ctx, config, b.GetUsers(), apiPort, c.cfg)
+		return singbox.New(ctx, config, b.GetUsers(), apiPort, metricPort, c.cfg)
 
 	case common.BackendType_OPEN_VPN:
 		config, err := openvpn.NewConfig(b.GetConfig())
