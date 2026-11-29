@@ -352,18 +352,49 @@ func (c *Config) clashAPISecret() string {
 	return c.clashSecret
 }
 
+var unguardedInboundTypes = map[string]bool{
+	"direct":   true,
+	"tun":      true,
+	"redirect": true,
+	"tproxy":   true,
+}
+
 func (c *Config) guardedRouteLocked() map[string]any {
-	if len(c.inbounds) == 0 {
+	inbounds, _ := c.root["inbounds"].([]any)
+	var exempt []string
+	guarded := 0
+	for _, raw := range inbounds {
+		inbound, _ := raw.(map[string]any)
+		kind, _ := inbound["type"].(string)
+		tag, _ := inbound["tag"].(string)
+		if unguardedInboundTypes[kind] && tag != "" {
+			exempt = append(exempt, tag)
+			continue
+		}
+		guarded++
+	}
+	if guarded == 0 {
 		return nil
 	}
-	tags := make([]string, 0, len(c.inbounds))
-	for tag := range c.inbounds {
-		tags = append(tags, tag)
-	}
-	sort.Strings(tags)
-	inbound := make([]any, 0, len(tags))
-	for _, tag := range tags {
-		inbound = append(inbound, tag)
+
+	resolve := map[string]any{"action": "resolve"}
+	reject := map[string]any{"ip_cidr": loopbackGuardCIDRs, "action": "reject"}
+	if len(exempt) > 0 {
+		sort.Strings(exempt)
+		tags := make([]any, 0, len(exempt))
+		for _, tag := range exempt {
+			tags = append(tags, tag)
+		}
+		resolve = map[string]any{"inbound": tags, "invert": true, "action": "resolve"}
+		reject = map[string]any{
+			"type": "logical",
+			"mode": "and",
+			"rules": []any{
+				map[string]any{"inbound": tags, "invert": true},
+				map[string]any{"ip_cidr": loopbackGuardCIDRs},
+			},
+			"action": "reject",
+		}
 	}
 
 	route := make(map[string]any)
@@ -372,10 +403,7 @@ func (c *Config) guardedRouteLocked() map[string]any {
 			route[key] = value
 		}
 	}
-	rules := []any{
-		map[string]any{"inbound": inbound, "action": "resolve"},
-		map[string]any{"inbound": inbound, "ip_cidr": loopbackGuardCIDRs, "action": "reject"},
-	}
+	rules := []any{resolve, reject}
 	if panelRules, ok := route["rules"].([]any); ok {
 		rules = append(rules, panelRules...)
 	}

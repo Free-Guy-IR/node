@@ -111,14 +111,25 @@ func renderedRoute(t *testing.T, data []byte) map[string]any {
 	return root.Route
 }
 
+func guardRulesFor(exempt ...any) []any {
+	if len(exempt) == 0 {
+		return []any{
+			map[string]any{"action": "resolve"},
+			map[string]any{"ip_cidr": loopbackGuardCIDRs, "action": "reject"},
+		}
+	}
+	return []any{
+		map[string]any{"inbound": exempt, "invert": true, "action": "resolve"},
+		map[string]any{"type": "logical", "mode": "and", "rules": []any{
+			map[string]any{"inbound": exempt, "invert": true},
+			map[string]any{"ip_cidr": loopbackGuardCIDRs},
+		}, "action": "reject"},
+	}
+}
+
 func TestTheLoopbackGuardComesFirstForEveryUserInbound(t *testing.T) {
 	cfg := appliedConfig(t, guardTestConfig)
-	userInbounds := []any{"a-in", "b-in"}
-	want := []any{
-		map[string]any{"inbound": userInbounds, "action": "resolve"},
-		map[string]any{"inbound": userInbounds, "ip_cidr": loopbackGuardCIDRs, "action": "reject"},
-		map[string]any{"network": []any{"tcp", "udp"}, "action": "route", "outbound": "direct"},
-	}
+	want := append(guardRulesFor("plain-in"), map[string]any{"network": []any{"tcp", "udp"}, "action": "route", "outbound": "direct"})
 	for _, cidr := range []string{"127.0.0.0/8", "::1/128", "0.0.0.0/8", "::/128"} {
 		found := false
 		for _, guarded := range loopbackGuardCIDRs {
@@ -154,17 +165,61 @@ func TestTheLoopbackGuardComesFirstForEveryUserInbound(t *testing.T) {
 			t.Errorf("%s lost the panel's final outbound: %v", what, route["final"])
 		}
 	}
+}
 
-	plain, err := NewConfig(`{"inbounds": [{"type": "direct", "tag": "plain-in", "listen": "127.0.0.1", "listen_port": 3}], "outbounds": [{"type": "direct"}]}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plainShown, err := plain.ToBytes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if route := renderedRoute(t, plainShown); route != nil {
-		t.Errorf("a config without user inbounds got a route %v", route)
+func TestTheLoopbackGuardSparesOnlyFixedAndTransparentInbounds(t *testing.T) {
+	for _, tc := range []struct {
+		what     string
+		inbounds string
+		want     []any
+	}{
+		{
+			what: "proxy inbounds the node does not manage and an unknown type",
+			inbounds: `{"type": "mixed", "tag": "mixed-in", "listen_port": 1}, {"type": "socks", "tag": "socks-in", "listen_port": 2},` +
+				`{"type": "http", "tag": "http-in", "listen_port": 3}, {"type": "naive", "tag": "naive-in", "listen_port": 4},` +
+				`{"type": "future-proxy", "tag": "future-in", "listen_port": 5}, {"type": "vless", "tag": "vless-in", "listen_port": 6, "users": []}`,
+			want: guardRulesFor(),
+		},
+		{
+			what: "fixed and transparent inbounds next to a proxy",
+			inbounds: `{"type": "tun", "tag": "tun-in"}, {"type": "redirect", "tag": "redirect-in", "listen_port": 1},` +
+				`{"type": "tproxy", "tag": "tproxy-in", "listen_port": 2}, {"type": "direct", "tag": "direct-in", "listen_port": 3},` +
+				`{"type": "mixed", "tag": "mixed-in", "listen_port": 4}`,
+			want: guardRulesFor("direct-in", "redirect-in", "tproxy-in", "tun-in"),
+		},
+		{
+			what:     "a direct inbound without a tag next to a proxy",
+			inbounds: `{"type": "direct", "listen_port": 1}, {"type": "mixed", "tag": "mixed-in", "listen_port": 2}`,
+			want:     guardRulesFor(),
+		},
+		{
+			what:     "only fixed and transparent inbounds",
+			inbounds: `{"type": "direct", "tag": "direct-in", "listen_port": 1}, {"type": "tun", "tag": "tun-in"}`,
+			want:     nil,
+		},
+	} {
+		cfg, err := NewConfig(`{"inbounds": [` + tc.inbounds + `], "outbounds": [{"type": "direct"}]}`)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.what, err)
+		}
+		shown, err := cfg.ToBytes()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.what, err)
+		}
+		route := renderedRoute(t, shown)
+		var got any
+		if route != nil {
+			got = route["rules"]
+		}
+		if tc.want == nil {
+			if route != nil {
+				t.Errorf("%s got a route %v, want none", tc.what, route)
+			}
+			continue
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s routes with %v, want %v", tc.what, got, tc.want)
+		}
 	}
 }
 
