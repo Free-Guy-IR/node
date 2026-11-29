@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 75
     env:
       GOTOOLCHAIN: auto
-      RELEASE_IMAGE: ghcr.io/free-guy-ir/node:ci-v0826-release@sha256:eb8dc6fa2b55ca4e4b03ddcbd007348b93a33e3eefe78816ff4405b3e5163afd
+      RELEASE_IMAGE: ghcr.io/free-guy-ir/node:v0.8.26@sha256:8d9f097b8404cd3f458d5247ea50c05488b20a1debef4fbdb877e8bdf7601b68
       XRAY_TESTS: >-
         TestAFullSyncThatChangesNoUserKeepsTheCoreItsConnectionsAndItsUnreadTraffic
         TestEveryCoreRestartCarriesTheUnreadTrafficOverExactlyOnce
