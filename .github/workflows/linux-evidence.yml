@@ -1,0 +1,420 @@
+name: Linux evidence for the v0.8.27 node
+
+on:
+  push:
+    branches:
+      - "ci-v0827-linux-evidence"
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GOTOOLCHAIN: auto
+      RELEASE_IMAGE: ghcr.io/free-guy-ir/node:ci-v0827-release@sha256:bcfd7f8dab431f216d09025b861c0d0e2109d517039ee9f68bebddd322c58520
+      EXPECTED_REVISION: 73fa6bd7a2acb995c47d82cee062c5a7e2be9bb4
+      PREVIOUS_XRAY_SHA256: bff01176ff69c1f0a8a9a81575880bf2eb96e1ce48bf48ea9cc7ecefb2bf8d13
+      XRAY_TESTS: >-
+        TestAFullSyncThatChangesNoUserKeepsTheCoreItsConnectionsAndItsUnreadTraffic
+        TestEveryCoreRestartCarriesTheUnreadTrafficOverExactlyOnce
+        TestFullSyncsRacingStatsReadsAndUserPushesBillEveryByteOnce
+        TestAFullSyncRestartsTheCoreOnlyWhenItWouldServeOtherUsers
+        TestAFullSyncThatKeepsTheCoreStillReplacesTheWaitingUsers
+        TestAFullSyncAfterARemovalTheCoreCouldNotRevokeCutsTheRemovedUsersStream
+        TestTheUnrevokedMarkFollowsOnlyASuccessfulFallbackRemoval
+        TestBatchUpdatesAndCredentialSwapsOnAStockCoreMarkTheInbound
+        TestTheUnrevokedMarkLivesUntilTheFullSyncThatRestartsACoreThatCannotRevoke
+        TestACoreThatRevokesKeepsTheSkipAfterRemovalsAndRotations
+        TestAHealthRestartCancelsAUserSyncStuckPastTheGrace
+        TestAHealthRestartConfigSnapshotDoesNotRaceASyncUser
+        TestAHealthRestartDoesNotAbortABulkUpdateThatIsStillApplyingUsers
+        TestAHealthRestartDuringAFullSyncRestartsTheCoreWithTheSyncedUsers
+        TestAHealthRestartHoldsTheSyncLockUntilTheCoreAnswersAndItsContextEndsTheWait
+        TestAHealthRestartKeepsTheAccountsOfTheSyncItCancelled
+        TestAHealthRestartLeavesACoreThatAnswersAgainAndRestartsOneThatDoesNot
+        TestAHealthRestartPreemptsASilentFullSyncWhoseCallerAlreadyGaveUp
+        TestAHealthRestartQueuedBehindAFullSyncDoesNotRestartTheCoreTheSyncJustBroughtUp
+        TestAHealthRestartRacingASlowSyncAndNodePushesLosesNoUpdate
+        TestAHealthRestartRecoversACoreThatAUserSyncIsStuckOn
+        TestAHealthRestartRestartsACoreASyncReplacedThatDoesNotAnswer
+        TestAHealthRestartRestartsTheSilentCoreAFailedFullSyncLeftBehind
+        TestAHealthRestartStillRestartsACoreThatWasStoppedOrNeverReplaced
+        TestAHealthRestartThatCancelledASyncRestartsEvenIfTheCoreWasReplaced
+        TestAHealthRestartThatWaitedForASyncDoesNotReviveTheCoreAfterShutdown
+        TestAUserSyncShorterThanTheGraceIsNotCancelledByAHealthRestart
+        TestHealthRestartLeavesACoreThatAFullSyncReplaced
+        TestHealthRestartsCancellingStuckSyncsNeverLeaveTheCoreBehindTheNode
+        TestHealthRestartsRacingRemovalsAndReadersLeaveNoRemovedUserLive
+        TestHealthRestartsRacingUserSyncsNeverReplayAStaleConfig
+        TestANewBackendThatReplacesTheOldOneKeepsItsUnreadTraffic
+        TestVersionDoesNotWaitBehindARestartDrainingAStoppedCore
+        TestAPanelReadBetweenTheRestartDrainAndItsLockBillsEachByteOnce
+        TestTrafficCountedWhileARestartWaitsForItsLockIsBilled
+      SINGBOX_TESTS: >-
+        TestLiveSmoke_SingBoxProcessStartsAndReportsStats
+        TestAnEmptyHysteria2PasswordIsNeverAccepted
+        TestSharedHysteria2PasswordBillsTheSameUserEveryTime
+        TestASingBoxRestartKeepsTheUnreadTraffic
+        TestAUserSyncWhoseHotReloadFailsRestartsAndKeepsTheUnreadTraffic
+        TestTrafficCountedWhileASingBoxRestartWaitsForItsLockIsBilled
+        TestASingBoxFullSyncThatAddsAUserKeepsTheCoreAndTheUnreadTraffic
+        TestAUserAddedToARunningSingBoxIsBilled
+        TestTheRunningCoreHoldsItsClashSecretPrivately
+      CONTROLLER_TESTS: >-
+        TestReplacingAnXrayBackendCarriesItsUnreadTrafficToTheNextOne
+        TestResetReadsRacingBackendReplacementsBillEveryByteOnce
+        TestReplacingASingBoxBackendCarriesItsUnreadTrafficToTheNextOne
+        TestResetReadsRacingSingBoxReplacementsBillEveryByteOnce
+        TestASingBoxBackendWhoseNextPortIsTakenStartsAndHotReloadsUsers
+        TestASingBoxExtraKeepsItsUnreadTrafficAcrossADetachAndAPrimaryReplacement
+        TestASingBoxUserCannotReachTheNodeAPIsThroughTheProxy
+        TestTheSingBoxClashAPIRefusesARequestWithoutItsSecret
+        TestNamesThatResolveToMappedLoopbackOrLinkLocalAddressesAreRejected
+        TestAnInboundTheNodeDoesNotManageCannotReachTheNodeAPIs
+        TestADirectInboundStillForwardsToItsLoopbackService
+      OPENVPN_TESTS: >-
+        TestAnInstanceThatCrashesKeepsBillingItsUsersAndItsNodeTraffic
+        TestARestartedInstanceBillsTheFinalCountersOfItsOpenSessions
+        TestInstanceRestartsRacingStatsReadsAndSamplingBillEveryByteOnce
+        TestAHandOverAfterAnInstanceRestartCarriesEveryByteOnce
+        TestAManagementReconnectBillsAnOpenSessionOnce
+        TestASessionThatEndsAfterAManagementReconnectIsBilled
+        TestAConnectThatReusesAParkedClientIDIsANewSession
+        TestADrainAfterAManagementReconnectSettlesTheParkedSessionOnce
+        TestTwoManagementReconnectsWithoutAByteCountBetweenThemBillTheSessionOnce
+        TestTwoManagementReconnectsAroundAReauthBillTheSessionOnce
+        TestTwoInstanceRestartsWithoutANodeReadBetweenThemCarryEachByteOnce
+      EXPECTED_SKIPS: >-
+        TestTheUnrevokedMarkLivesUntilTheFullSyncThatRestartsACoreThatCannotRevoke/installed
+
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.4"
+          check-latest: true
+
+      - name: Get project dependencies
+        run: |
+          for attempt in 1 2 3; do
+            if make deps; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
+
+      - name: Install strace for the exec trace
+        run: |
+          if ! command -v strace; then
+            for attempt in 1 2 3; do
+              if sudo apt-get update -q && sudo apt-get install -y -q strace; then
+                break
+              fi
+              if [ "$attempt" = 3 ]; then
+                exit 1
+              fi
+              sleep 15
+            done
+          fi
+          strace -V | head -n 1
+
+      - name: Take xray, sing-box and the xray assets out of the release image
+        run: |
+          for attempt in 1 2 3; do
+            if docker pull --platform linux/amd64 "$RELEASE_IMAGE"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$RELEASE_IMAGE")
+          echo "image revision label: ${revision}"
+          test "${revision}" = "${EXPECTED_REVISION}"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$RELEASE_IMAGE"
+          container=$(docker create --platform linux/amd64 "$RELEASE_IMAGE")
+          docker cp "$container:/usr/local/bin/xray" "$RUNNER_TEMP/xray-image"
+          docker cp "$container:/usr/local/bin/sing-box" "$RUNNER_TEMP/sing-box-image"
+          docker cp "$container:/usr/local/share/xray" "$RUNNER_TEMP/xray-assets"
+          docker rm "$container"
+          sudo install -m 0755 "$RUNNER_TEMP/xray-image" /usr/local/bin/xray
+          sudo install -m 0755 "$RUNNER_TEMP/sing-box-image" /usr/local/bin/sing-box
+          sudo mkdir -p /usr/local/share/xray
+          sudo cp -a "$RUNNER_TEMP/xray-assets/." /usr/local/share/xray/
+          cmp "$RUNNER_TEMP/xray-image" /usr/local/bin/xray
+          cmp "$RUNNER_TEMP/sing-box-image" /usr/local/bin/sing-box
+          sha256sum /usr/local/bin/xray /usr/local/bin/sing-box /usr/local/share/xray/* | tee "$RUNNER_TEMP/evidence.sha256"
+          /usr/local/bin/xray version
+          /usr/local/bin/sing-box version
+          go version -m /usr/local/bin/xray | grep -E 'github.com/xtls/xray-core|github.com/gorilla/websocket|github.com/klauspost/compress|github.com/andybalholm/brotli'
+          go version -m /usr/local/bin/sing-box | grep -E '^[[:space:]]*(path|mod)[[:space:]]|github.com/sagernet/(sing|sing-quic|quic-go)[[:space:]]|-tags='
+          xray_sha=$(sha256sum /usr/local/bin/xray | cut -d ' ' -f 1)
+          if [ "${xray_sha}" = "${PREVIOUS_XRAY_SHA256}" ]; then
+            echo "xray is byte-identical to the v0.8.26 xray that run 46203953486 tested"
+          else
+            echo "xray differs from the v0.8.26 xray that run 46203953486 tested"
+          fi
+          {
+            echo "## The binaries under test"
+            echo
+            echo "Image: ${RELEASE_IMAGE}, revision ${revision}"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/evidence.sha256"
+            /usr/local/bin/xray version | head -n 1
+            /usr/local/bin/sing-box version | head -n 1
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build xray and sing-box from this tree the way the image does
+        run: |
+          for attempt in 1 2 3; do
+            if make build_xray XRAY_SRC="$RUNNER_TEMP/xray-src" XRAY_OUTPUT="$RUNNER_TEMP/xray-built"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
+          for attempt in 1 2 3; do
+            if make build_singbox SINGBOX_SRC="$RUNNER_TEMP/sing-box-src" SINGBOX_OUTPUT="$RUNNER_TEMP/sing-box-built"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
+          sha256sum "$RUNNER_TEMP/xray-built" "$RUNNER_TEMP/sing-box-built" | tee -a "$RUNNER_TEMP/evidence.sha256"
+          for pair in "xray-built /usr/local/bin/xray" "sing-box-built /usr/local/bin/sing-box"; do
+            read -r built shipped <<< "$pair"
+            if cmp -s "$RUNNER_TEMP/$built" "$shipped"; then
+              echo "$built is byte-identical to the image's $shipped" | tee -a "$RUNNER_TEMP/evidence.sha256"
+            else
+              echo "$built differs from the image's $shipped" | tee -a "$RUNNER_TEMP/evidence.sha256"
+            fi
+          done
+
+      - name: Run the tests under the race detector and trace every exec
+        env:
+          TEST_INTEGRATION: "true"
+          CGO_ENABLED: "1"
+          XRAY_EXECUTABLE_PATH: /usr/local/bin/xray
+          SINGBOX_SMOKE_BINARY: /usr/local/bin/sing-box
+          SINGBOX_EXECUTABLE_PATH: /usr/local/bin/sing-box
+        run: |
+          start=$(date +%s)
+          status=0
+          : > "$RUNNER_TEMP/evidence.json"
+          : > "$RUNNER_TEMP/evidence.stderr"
+          for spec in "backend/xray:XRAY_TESTS" "backend/singbox:SINGBOX_TESTS" "controller:CONTROLLER_TESTS" "backend/openvpn:OPENVPN_TESTS"; do
+            pkg=${spec%%:*}
+            var=${spec#*:}
+            read -r -a names <<< "${!var}"
+            pattern="^($(IFS='|'; echo "${names[*]}"))\$"
+            trace_dir="$RUNNER_TEMP/exec/${pkg//\//-}"
+            mkdir -p "$trace_dir"
+            code=0
+            strace -f -ff -qq --seccomp-bpf -e trace=execve -e signal=none -ttt -s 512 -o "$trace_dir/trace" go test -race -count=1 -json -timeout 60m -run "${pattern}" "./${pkg}/" >> "$RUNNER_TEMP/evidence.json" 2>> "$RUNNER_TEMP/evidence.stderr" || code=$?
+            echo "${pkg}: go test exited ${code}"
+            if [ "${code}" != 0 ]; then
+              status=${code}
+            fi
+          done
+          end=$(date +%s)
+          echo "${status}" > "$RUNNER_TEMP/evidence.status"
+          echo "$((end - start))" > "$RUNNER_TEMP/evidence.seconds"
+          echo "go test exited ${status} after $((end - start)) seconds"
+          cat "$RUNNER_TEMP/evidence.stderr"
+          sha256sum /usr/local/bin/xray /usr/local/bin/sing-box
+
+      - name: Render the results, count the real cores and judge every test
+        run: |
+          python3 - <<'PY'
+          import collections
+          import datetime
+          import glob
+          import json
+          import os
+          import re
+
+          temp = os.environ["RUNNER_TEMP"]
+          root = "github.com/pasarguard/node/"
+          expected = {
+              root + "backend/xray": os.environ["XRAY_TESTS"].split(),
+              root + "backend/singbox": os.environ["SINGBOX_TESTS"].split(),
+              root + "controller": os.environ["CONTROLLER_TESTS"].split(),
+              root + "backend/openvpn": os.environ["OPENVPN_TESTS"].split(),
+          }
+          allowed_skips = set(os.environ["EXPECTED_SKIPS"].split())
+          core_paths = {"/usr/local/bin/xray": "xray", "/usr/local/bin/sing-box": "sing-box"}
+
+          def stamp(value):
+              base, fraction, zone = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$", value).groups()
+              micro = (fraction or "").ljust(6, "0")[:6]
+              return datetime.datetime.fromisoformat("%s.%s%s" % (base, micro, "+00:00" if zone == "Z" else zone)).timestamp()
+
+          results, elapsed, windows = {}, {}, {}
+          outputs = collections.defaultdict(list)
+          with open(os.path.join(temp, "evidence.json"), encoding="utf-8") as stream, open(os.path.join(temp, "evidence.txt"), "w", encoding="utf-8") as text:
+              for raw in stream:
+                  try:
+                      event = json.loads(raw)
+                  except json.JSONDecodeError:
+                      text.write(raw)
+                      continue
+                  test = event.get("Test")
+                  package = event.get("Package", "")
+                  action = event.get("Action")
+                  if action == "output":
+                      text.write(event.get("Output", ""))
+                      if test:
+                          outputs[(package, test)].append(event.get("Output", ""))
+                  if not test:
+                      continue
+                  if action == "run" and "/" not in test:
+                      windows[(package, test)] = [stamp(event["Time"]), None]
+                  elif action in ("pass", "fail", "skip"):
+                      results[(package, test)] = action
+                      elapsed[(package, test)] = event.get("Elapsed", 0)
+                      if "/" not in test and (package, test) in windows:
+                          windows[(package, test)][1] = stamp(event["Time"])
+
+          execs = collections.defaultdict(list)
+          strays = []
+          line_re = re.compile(r'^(\d+\.\d+) execve\("([^"]*)", \[(.*)\], .*\) = 0')
+          arg_re = re.compile(r'"((?:[^"\\]|\\.)*)"')
+          for trace in glob.glob(os.path.join(temp, "exec", "*", "trace.*")):
+              package = root + os.path.basename(os.path.dirname(trace)).replace("-", "/")
+              with open(trace, encoding="utf-8", errors="replace") as stream:
+                  for line in stream:
+                      match = line_re.match(line)
+                      if not match:
+                          continue
+                      when, path, args = float(match.group(1)), match.group(2), arg_re.findall(match.group(3))
+                      name = os.path.basename(path)
+                      if path in core_paths:
+                          binary = core_paths[path]
+                          if binary == "xray" and "stdin:" in args:
+                              kind = "core"
+                          elif binary == "sing-box" and "run" in args:
+                              kind = "core"
+                          elif "version" in args:
+                              kind = "version"
+                          else:
+                              kind = "other"
+                          execs[package].append((when, binary, kind, " ".join(args[1:])))
+                      elif name in ("xray", "sing-box", "xray-stock"):
+                          strays.append("%s %s %s" % (package, path, " ".join(args[1:])))
+
+          starts = collections.defaultdict(collections.Counter)
+          unattributed = 0
+          for package, items in execs.items():
+              for when, binary, kind, args in items:
+                  owner = None
+                  for (pkg, test), (first, last) in windows.items():
+                      if pkg == package and first <= when <= (last or float("inf")):
+                          owner = test
+                          break
+                  if owner is None:
+                      unattributed += 1
+                      continue
+                  starts[(package, owner)][binary + " " + kind] += 1
+
+          problems = []
+          rows = []
+          totals = collections.Counter()
+          real = collections.Counter()
+          for package, names in expected.items():
+              short = package[len(root):]
+              for name in names:
+                  result = results.get((package, name), "missing")
+                  subtests = sorted((test, outcome) for (owner, test), outcome in results.items() if owner == package and test.startswith(name + "/"))
+                  passed = sum(1 for _, outcome in subtests if outcome == "pass")
+                  skipped = sum(1 for _, outcome in subtests if outcome == "skip")
+                  totals[result] += 1
+                  if result != "pass":
+                      problems.append("%s %s: %s" % (short, name, result))
+                  for test, outcome in subtests:
+                      totals["subtest " + outcome] += 1
+                      if outcome == "fail":
+                          problems.append("%s %s: fail" % (short, test))
+                      elif outcome == "skip" and test not in allowed_skips:
+                          problems.append("%s %s: skipped" % (short, test))
+                      elif outcome != "skip" and test in allowed_skips:
+                          problems.append("%s %s: ran (%s) where this core must skip it" % (short, test, outcome))
+                  counts = starts.get((package, name), collections.Counter())
+                  xray_cores = counts.get("xray core", 0)
+                  singbox_cores = counts.get("sing-box core", 0)
+                  probes = counts.get("xray version", 0) + counts.get("sing-box version", 0)
+                  if xray_cores or singbox_cores:
+                      real["tests that started a real core"] += 1
+                  if xray_cores:
+                      real["tests that started a real xray"] += 1
+                  if singbox_cores:
+                      real["tests that started a real sing-box"] += 1
+                  real["xray core starts"] += xray_cores
+                  real["sing-box core starts"] += singbox_cores
+                  detail = ", ".join("%s %s" % (test[len(name) + 1:], outcome) for test, outcome in subtests)
+                  rows.append((short, name, result, elapsed.get((package, name), 0), xray_cores, singbox_cores, probes, passed, skipped, detail))
+          for stray in strays:
+              problems.append("a core binary outside the image copies ran: " + stray)
+          for allowed in sorted(allowed_skips):
+              key = (root + "backend/xray", allowed)
+              reasons = [line.strip() for line in outputs.get(key, []) if "_test.go:" in line]
+              print("expected skip %s: %s" % (allowed, reasons[-1] if reasons else results.get(key, "missing")))
+          lines = ["## Results", "", "| package | test | result | seconds | xray cores | sing-box cores | version probes | subtests passed | subtests skipped | subtests |", "|---|---|---|---|---|---|---|---|---|---|"]
+          for short, name, result, seconds, xray_cores, singbox_cores, probes, passed, skipped, detail in rows:
+              lines.append("| %s | %s | %s | %.2f | %d | %d | %d | %d | %d | %s |" % (short, name, result, seconds, xray_cores, singbox_cores, probes, passed, skipped, detail))
+          lines.append("")
+          lines.append("tests: " + ", ".join("%s %d" % item for item in sorted(totals.items())))
+          lines.append("real cores: " + ", ".join("%s %d" % item for item in sorted(real.items())) + ", unattributed core execs %d" % unattributed)
+          lines.append("go test exit status: " + open(os.path.join(temp, "evidence.status")).read().strip() + ", " + open(os.path.join(temp, "evidence.seconds")).read().strip() + " seconds")
+          report = "\n".join(lines) + "\n"
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(report)
+          with open(os.path.join(temp, "evidence.cores"), "w", encoding="utf-8") as cores:
+              for package, items in sorted(execs.items()):
+                  for when, binary, kind, args in sorted(items):
+                      cores.write("%s %.6f %s %s %s\n" % (package[len(root):], when, binary, kind, args))
+          with open(os.path.join(temp, "evidence.verdict"), "w", encoding="utf-8") as verdict:
+              verdict.write("\n".join(problems) if problems else "ok")
+          print("problems: %d" % len(problems))
+          for problem in problems:
+              print("  " + problem)
+          PY
+
+      - name: Keep the full logs
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-evidence-v0827-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/evidence.json
+            ${{ runner.temp }}/evidence.txt
+            ${{ runner.temp }}/evidence.stderr
+            ${{ runner.temp }}/evidence.status
+            ${{ runner.temp }}/evidence.seconds
+            ${{ runner.temp }}/evidence.sha256
+            ${{ runner.temp }}/evidence.cores
+            ${{ runner.temp }}/evidence.verdict
+            ${{ runner.temp }}/exec
+          if-no-files-found: error
+
+      - name: Fail on a failed, missing or unexpectedly skipped test
+        run: |
+          cat "$RUNNER_TEMP/evidence.verdict"
+          echo
+          test "$(cat "$RUNNER_TEMP/evidence.status")" = 0
+          test "$(cat "$RUNNER_TEMP/evidence.verdict")" = ok
