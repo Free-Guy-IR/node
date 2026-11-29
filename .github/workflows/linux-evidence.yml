@@ -17,6 +17,10 @@ jobs:
       RELEASE_IMAGE: ghcr.io/free-guy-ir/node:ci-v0827-release@sha256:bcfd7f8dab431f216d09025b861c0d0e2109d517039ee9f68bebddd322c58520
       EXPECTED_REVISION: 73fa6bd7a2acb995c47d82cee062c5a7e2be9bb4
       PREVIOUS_XRAY_SHA256: bff01176ff69c1f0a8a9a81575880bf2eb96e1ce48bf48ea9cc7ecefb2bf8d13
+      STOCK_XRAY_TAG: v26.3.27
+      STOCK_XRAY_ASSET: Xray-linux-64.zip
+      STOCK_XRAY_ZIP_SHA256: 23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae
+      STOCK_XRAY_SHA256: 8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed
       XRAY_TESTS: >-
         TestAFullSyncThatChangesNoUserKeepsTheCoreItsConnectionsAndItsUnreadTraffic
         TestEveryCoreRestartCarriesTheUnreadTrafficOverExactlyOnce
@@ -89,6 +93,7 @@ jobs:
         TestTwoInstanceRestartsWithoutANodeReadBetweenThemCarryEachByteOnce
       EXPECTED_SKIPS: >-
         TestTheUnrevokedMarkLivesUntilTheFullSyncThatRestartsACoreThatCannotRevoke/installed
+        TestACoreThatRevokesKeepsTheSkipAfterRemovalsAndRotations/stock
 
     steps:
       - name: Checkout codebase
@@ -206,11 +211,66 @@ jobs:
             fi
           done
 
+      - name: Keep the official Xray release as the second core, checked against the release digests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          test "$(sed -n 's/^ARG XRAY_VERSION=//p' Dockerfile)" = "${STOCK_XRAY_TAG}"
+          release="$RUNNER_TEMP/xray-stock-release"
+          mkdir -p "$release"
+          base="https://github.com/XTLS/Xray-core/releases/download/${STOCK_XRAY_TAG}"
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --max-time 300 -o "$release/${STOCK_XRAY_ASSET}" "$base/${STOCK_XRAY_ASSET}" \
+              && curl -fsSL --max-time 60 -o "$release/${STOCK_XRAY_ASSET}.dgst" "$base/${STOCK_XRAY_ASSET}.dgst" \
+              && curl -fsSL --max-time 60 -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -o "$release/release.json" "https://api.github.com/repos/XTLS/Xray-core/releases/tags/${STOCK_XRAY_TAG}"; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
+          zip_sha=$(sha256sum "$release/${STOCK_XRAY_ASSET}" | cut -d ' ' -f 1)
+          dgst_sha=$(sed -n 's/^SHA2-256= *//p' "$release/${STOCK_XRAY_ASSET}.dgst")
+          api_digest=$(python3 -c 'import json, sys; print(next(asset["digest"] for asset in json.load(open(sys.argv[1]))["assets"] if asset["name"] == sys.argv[2]))' "$release/release.json" "${STOCK_XRAY_ASSET}")
+          {
+            echo "official ${STOCK_XRAY_TAG} ${STOCK_XRAY_ASSET} sha256 ${zip_sha}"
+            echo "the release .dgst file says SHA2-256= ${dgst_sha}"
+            echo "the GitHub release API says digest ${api_digest}"
+            echo "the workflow pins ${STOCK_XRAY_ZIP_SHA256}"
+          } | tee -a "$RUNNER_TEMP/evidence.sha256"
+          test "${zip_sha}" = "${dgst_sha}"
+          test "sha256:${zip_sha}" = "${api_digest}"
+          test "${zip_sha}" = "${STOCK_XRAY_ZIP_SHA256}"
+          unzip -o -q -j "$release/${STOCK_XRAY_ASSET}" xray -d "$release"
+          install -m 0755 "$release/xray" "$RUNNER_TEMP/xray-stock"
+          sha256sum "$RUNNER_TEMP/xray-stock" | tee -a "$RUNNER_TEMP/evidence.sha256"
+          test "$(sha256sum "$RUNNER_TEMP/xray-stock" | cut -d ' ' -f 1)" = "${STOCK_XRAY_SHA256}"
+          echo "the official xray is byte-identical to the stock xray that v0.8.26 run 46203953486 tested" | tee -a "$RUNNER_TEMP/evidence.sha256"
+          if cmp -s "$RUNNER_TEMP/xray-stock" /usr/local/bin/xray; then
+            echo "the official xray must not be the image's xray"
+            exit 1
+          fi
+          stock_version=$("$RUNNER_TEMP/xray-stock" version | head -n 1)
+          echo "${stock_version}" | tee -a "$RUNNER_TEMP/evidence.sha256"
+          case "${stock_version}" in
+            "Xray ${STOCK_XRAY_TAG#v} "*) ;;
+            *) echo "the official xray reports another version"; exit 1 ;;
+          esac
+          {
+            echo "## The official second core"
+            echo
+            echo '```'
+            tail -n 7 "$RUNNER_TEMP/evidence.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the tests under the race detector and trace every exec
         env:
           TEST_INTEGRATION: "true"
           CGO_ENABLED: "1"
           XRAY_EXECUTABLE_PATH: /usr/local/bin/xray
+          XRAY_STOCK_EXECUTABLE_PATH: ${{ runner.temp }}/xray-stock
           SINGBOX_SMOKE_BINARY: /usr/local/bin/sing-box
           SINGBOX_EXECUTABLE_PATH: /usr/local/bin/sing-box
         run: |
@@ -320,14 +380,17 @@ jobs:
               root + "backend/openvpn": os.environ["OPENVPN_TESTS"].split(),
           }
           allowed_skips = set(os.environ["EXPECTED_SKIPS"].split())
-          core_paths = {"/usr/local/bin/xray": "xray", "/usr/local/bin/sing-box": "sing-box"}
+          official = os.path.join(temp, "xray-stock")
+          core_paths = {"/usr/local/bin/xray": "xray", "/usr/local/bin/sing-box": "sing-box", official: "official-xray"}
+          stock_subtest = re.compile(r"^[^/]+/stock(/|$)")
+          forever = float("inf")
 
           def stamp(value):
               base, fraction, zone = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$", value).groups()
               micro = (fraction or "").ljust(6, "0")[:6]
               return datetime.datetime.fromisoformat("%s.%s%s" % (base, micro, "+00:00" if zone == "Z" else zone)).timestamp()
 
-          results, elapsed, windows = {}, {}, {}
+          results, elapsed, spans = {}, {}, {}
           outputs = collections.defaultdict(list)
           with open(os.path.join(temp, "evidence.json"), encoding="utf-8") as stream, open(os.path.join(temp, "evidence.txt"), "w", encoding="utf-8") as text:
               for raw in stream:
@@ -345,13 +408,23 @@ jobs:
                           outputs[(package, test)].append(event.get("Output", ""))
                   if not test:
                       continue
-                  if action == "run" and "/" not in test:
-                      windows[(package, test)] = [stamp(event["Time"]), None]
+                  if action == "run":
+                      spans[(package, test)] = [stamp(event["Time"]), None]
                   elif action in ("pass", "fail", "skip"):
                       results[(package, test)] = action
                       elapsed[(package, test)] = event.get("Elapsed", 0)
-                      if "/" not in test and (package, test) in windows:
-                          windows[(package, test)][1] = stamp(event["Time"])
+                      if (package, test) in spans:
+                          spans[(package, test)][1] = stamp(event["Time"])
+
+          def holder(package, when, top_only=False):
+              best = None
+              for (pkg, test), (first, last) in spans.items():
+                  if pkg != package or (top_only and "/" in test):
+                      continue
+                  if first <= when <= (forever if last is None else last):
+                      if best is None or first > spans[(pkg, best)][0]:
+                          best = test
+              return best
 
           execs = collections.defaultdict(list)
           strays = []
@@ -369,7 +442,7 @@ jobs:
                   name = os.path.basename(path)
                   if path in core_paths:
                       binary = core_paths[path]
-                      if binary == "xray" and "stdin:" in args:
+                      if binary in ("xray", "official-xray") and "stdin:" in args:
                           kind = "core"
                       elif binary == "sing-box" and "run" in args:
                           kind = "core"
@@ -387,13 +460,23 @@ jobs:
 
           starts = collections.defaultdict(collections.Counter)
           unattributed = 0
+          official_outside = []
+          official_gaps = []
+          image_in_stock = collections.Counter()
+          placed = []
           for package, items in execs.items():
               for when, binary, kind, args in items:
-                  owner = None
-                  for (pkg, test), (first, last) in windows.items():
-                      if pkg == package and first <= when <= (last or float("inf")):
-                          owner = test
-                          break
+                  inner = holder(package, when)
+                  owner = holder(package, when, top_only=True)
+                  placed.append((package, when, binary, kind, inner, args))
+                  in_stock = inner is not None and stock_subtest.match(inner) is not None
+                  if binary == "official-xray":
+                      if in_stock:
+                          official_gaps.append(when - spans[(package, inner.split("/", 1)[0] + "/stock")][0])
+                      else:
+                          official_outside.append("%s %s %s %s" % (package[len(root):], inner or "outside every test", kind, args))
+                  elif in_stock and kind != "stand-in":
+                      image_in_stock[binary + " " + kind] += 1
                   if owner is None:
                       unattributed += 1
                       continue
@@ -401,6 +484,7 @@ jobs:
 
           problems = []
           rows = []
+          stock_rows = []
           totals = collections.Counter()
           real = collections.Counter()
           for package, names in expected.items():
@@ -421,45 +505,80 @@ jobs:
                           problems.append("%s %s: skipped" % (short, test))
                       elif outcome != "skip" and test in allowed_skips:
                           problems.append("%s %s: ran (%s) where this core must skip it" % (short, test, outcome))
+                  names_run = {test for test, _ in subtests}
+                  if name + "/stock" in names_run and name + "/installed" not in names_run:
+                      problems.append("%s %s: no subtest ran the release image's xray" % (short, name))
+                  if name + "/installed" in names_run and name + "/stock" not in names_run:
+                      problems.append("%s %s: no subtest ran the official xray" % (short, name))
                   counts = starts.get((package, name), collections.Counter())
-                  xray_cores = counts.get("xray core", 0)
-                  singbox_cores = counts.get("sing-box core", 0)
-                  probes = counts.get("xray version", 0) + counts.get("sing-box version", 0)
+                  image_xray = counts.get("xray core", 0)
+                  image_singbox = counts.get("sing-box core", 0)
+                  official_cores = counts.get("official-xray core", 0)
+                  probes = counts.get("xray version", 0) + counts.get("sing-box version", 0) + counts.get("official-xray version", 0)
                   stand_ins = sum(value for key, value in counts.items() if key.endswith(" stand-in"))
+                  if image_xray or image_singbox or official_cores:
+                      real["tests that started a real core"] += 1
+                  if image_xray or image_singbox:
+                      real["tests that started an image core"] += 1
+                  if image_xray:
+                      real["tests that started the image xray"] += 1
+                  if image_singbox:
+                      real["tests that started the image sing-box"] += 1
+                  if official_cores:
+                      real["tests that started the official xray"] += 1
                   if stand_ins:
                       real["tests that ran a sleep stand-in"] += 1
+                  real["image xray core starts"] += image_xray
+                  real["image sing-box core starts"] += image_singbox
+                  real["official xray core starts"] += official_cores
+                  real["image xray version probes"] += counts.get("xray version", 0)
+                  real["image sing-box version probes"] += counts.get("sing-box version", 0)
+                  real["official xray version probes"] += counts.get("official-xray version", 0)
                   real["sleep stand-in starts"] += stand_ins
-                  if xray_cores or singbox_cores:
-                      real["tests that started a real core"] += 1
-                  if xray_cores:
-                      real["tests that started a real xray"] += 1
-                  if singbox_cores:
-                      real["tests that started a real sing-box"] += 1
-                  real["xray core starts"] += xray_cores
-                  real["sing-box core starts"] += singbox_cores
                   detail = ", ".join("%s %s" % (test[len(name) + 1:], outcome) for test, outcome in subtests)
-                  rows.append((short, name, result, elapsed.get((package, name), 0), xray_cores, singbox_cores, probes, stand_ins, passed, skipped, detail))
+                  rows.append((short, name, result, elapsed.get((package, name), 0), image_xray, image_singbox, official_cores, probes, stand_ins, passed, skipped, detail))
+                  for test, outcome in subtests:
+                      if not stock_subtest.match(test):
+                          continue
+                      first, last = spans.get((package, test), (None, None))
+                      inside = [item for item in execs[package] if first is not None and first <= item[0] <= (forever if last is None else last)]
+                      stock_rows.append((short, test, outcome, elapsed.get((package, test), 0),
+                                         sum(1 for item in inside if item[1] == "official-xray" and item[2] == "core"),
+                                         sum(1 for item in inside if item[1] == "official-xray" and item[2] == "version"),
+                                         sum(1 for item in inside if item[1] in ("xray", "sing-box") and item[2] in ("core", "version"))))
           for stray in strays:
               problems.append("a core binary outside the image copies ran: " + stray)
+          for item in official_outside:
+              problems.append("the official xray ran outside a /stock subtest: " + item)
+          if not real["official xray core starts"]:
+              problems.append("the official xray never started a core")
           for allowed in sorted(allowed_skips):
               key = (root + "backend/xray", allowed)
               reasons = [line.strip() for line in outputs.get(key, []) if "_test.go:" in line]
               print("expected skip %s: %s" % (allowed, reasons[-1] if reasons else results.get(key, "missing")))
-          lines = ["## Results", "", "| package | test | result | seconds | xray cores | sing-box cores | version probes | sleep stand-ins | subtests passed | subtests skipped | subtests |", "|---|---|---|---|---|---|---|---|---|---|---|"]
-          for short, name, result, seconds, xray_cores, singbox_cores, probes, stand_ins, passed, skipped, detail in rows:
-              lines.append("| %s | %s | %s | %.2f | %d | %d | %d | %d | %d | %d | %s |" % (short, name, result, seconds, xray_cores, singbox_cores, probes, stand_ins, passed, skipped, detail))
+          lines = ["## Results", "", "| package | test | result | seconds | image xray cores | image sing-box cores | official xray cores | version probes | sleep stand-ins | subtests passed | subtests skipped | subtests |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+          for row in rows:
+              lines.append("| %s | %s | %s | %.2f | %d | %d | %d | %d | %d | %d | %d | %s |" % row)
+          lines.append("")
+          lines.append("## The /stock subtests, on the official xray")
+          lines.append("")
+          lines.append("| package | subtest | result | seconds | official xray cores | official version probes | image binary execs |")
+          lines.append("|---|---|---|---|---|---|---|")
+          for row in stock_rows:
+              lines.append("| %s | %s | %s | %.2f | %d | %d | %d |" % row)
           lines.append("")
           lines.append("tests: " + ", ".join("%s %d" % item for item in sorted(totals.items())))
           lines.append("real cores: " + ", ".join("%s %d" % item for item in sorted(real.items())) + ", unattributed core execs %d" % unattributed)
+          lines.append("official xray: %d execs inside /stock subtests, %d outside them, smallest gap from a /stock subtest start to an official exec %.1f ms" % (len(official_gaps), len(official_outside), 1000 * min(official_gaps) if official_gaps else -1.0))
+          lines.append("image binaries inside /stock subtests: " + (", ".join("%s %d" % item for item in sorted(image_in_stock.items())) or "none"))
           lines.append("go test exit status: " + open(os.path.join(temp, "evidence.status")).read().strip() + ", " + open(os.path.join(temp, "evidence.seconds")).read().strip() + " seconds")
           report = "\n".join(lines) + "\n"
           print(report)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write(report)
           with open(os.path.join(temp, "evidence.cores"), "w", encoding="utf-8") as cores:
-              for package, items in sorted(execs.items()):
-                  for when, binary, kind, args in sorted(items):
-                      cores.write("%s %.6f %s %s %s\n" % (package[len(root):], when, binary, kind, args))
+              for package, when, binary, kind, inner, args in sorted(placed, key=lambda item: (item[0], item[1])):
+                  cores.write("%s %.6f %s %s %s %s\n" % (package[len(root):], when, binary, kind, inner or "-", args))
           with open(os.path.join(temp, "evidence.verdict"), "w", encoding="utf-8") as verdict:
               verdict.write("\n".join(problems) if problems else "ok")
           print("problems: %d" % len(problems))
