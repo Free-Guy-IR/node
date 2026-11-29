@@ -154,7 +154,7 @@ func clashRequest(method, path, body, authorization string) string {
 func TestASingBoxUserCannotReachTheNodeAPIsThroughTheProxy(t *testing.T) {
 	aliceID := uuid.New()
 	c, inboundPort, statsPort, clashPort := startGuardedSingBox(t, aliceID)
-	moved := downloadThroughNode(t, "127.0.0.1", inboundPort, aliceID, 8<<20)
+	moved := downloadThroughNode(t, replacementTrafficHost(t), inboundPort, aliceID, 8<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", moved)
 
 	v4 := serveReached(t, "tcp4", "127.0.0.1:0")
@@ -190,7 +190,7 @@ func TestASingBoxUserCannotReachTheNodeAPIsThroughTheProxy(t *testing.T) {
 	}
 
 	expectNodeCounters(t, "alice after the attempts", countersOf(mustNodeCounters(t, c, common.StatType_UsersStat, true), "1.alice"), map[string]int64{"1.alice|downlink": moved})
-	after := downloadThroughNode(t, "127.0.0.1", inboundPort, aliceID, 4<<20)
+	after := downloadThroughNode(t, replacementTrafficHost(t), inboundPort, aliceID, 4<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", after)
 }
 
@@ -222,6 +222,6 @@ func TestTheSingBoxClashAPIRefusesARequestWithoutItsSecret(t *testing.T) {
 			t.Errorf("%s got status %d, want %d", request.what, resp.StatusCode, http.StatusUnauthorized)
 		}
 	}
-	moved := downloadThroughNode(t, "127.0.0.1", inboundPort, aliceID, 4<<20)
+	moved := downloadThroughNode(t, replacementTrafficHost(t), inboundPort, aliceID, 4<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", moved)
 }

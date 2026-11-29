@@ -124,7 +124,7 @@ func pinnedHysteria2Cert(t *testing.T) (string, string, string) {
 func startByteTarget(t *testing.T) int {
 	t.Helper()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp4", net.JoinHostPort(userTrafficHost(t), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func (n *hysteria2Node) client(t *testing.T, password string) int {
 			"listen":   "127.0.0.1",
 			"port":     clientPort,
 			"protocol": "dokodemo-door",
-			"settings": map[string]any{"address": "127.0.0.1", "port": n.target, "network": "tcp"},
+			"settings": map[string]any{"address": userTrafficHost(t), "port": n.target, "network": "tcp"},
 		}},
 		"outbounds": []any{map[string]any{
 			"tag":      "out",
