@@ -54,12 +54,18 @@ jobs:
       - name: Build the pinned sing-box the image ships
         run: make build_singbox SINGBOX_SRC="$RUNNER_TEMP/sing-box-src" SINGBOX_OUTPUT="$RUNNER_TEMP/sing-box"
 
-      - name: Run the live sing-box Hysteria2 tests against the pinned build
+      - name: Run the live sing-box tests against the pinned build
         env:
           REQUIRED_TESTS: >-
             TestLiveSmoke_SingBoxProcessStartsAndReportsStats
             TestAnEmptyHysteria2PasswordIsNeverAccepted
             TestSharedHysteria2PasswordBillsTheSameUserEveryTime
+            TestASingBoxRestartKeepsTheUnreadTraffic
+            TestAUserSyncWhoseHotReloadFailsRestartsAndKeepsTheUnreadTraffic
+            TestTrafficCountedWhileASingBoxRestartWaitsForItsLockIsBilled
+            TestASingBoxFullSyncThatAddsAUserKeepsTheCoreAndTheUnreadTraffic
+            TestAUserAddedToARunningSingBoxIsBilled
+            TestTheRunningCoreHoldsItsClashSecretPrivately
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/singbox-live.log"
