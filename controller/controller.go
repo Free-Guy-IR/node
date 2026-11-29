@@ -126,6 +126,7 @@ func (c *Controller) disconnect() {
 	for _, extra := range extras {
 		if extra.backend != nil {
 			extra.backend.Shutdown()
+			c.keepUnreadCounters(extra.backendType, extra.backend)
 		}
 	}
 
