@@ -191,7 +191,7 @@ func TestSyncUsers_MultiProtocol(t *testing.T) {
 
 	cfg.syncUsers([]*common.User{user, vlessOnly})
 
-	if err := cfg.ApplyAPI(18090); err != nil {
+	if err := cfg.ApplyAPI(18090, 18091); err != nil {
 		t.Fatalf("ApplyAPI() error = %v", err)
 	}
 	data, err := cfg.ToBytes()
@@ -274,7 +274,7 @@ func TestSyncUsers_FullReplace(t *testing.T) {
 
 	cfg.syncUsers([]*common.User{alice, bob, carol})
 
-	if err := cfg.ApplyAPI(18080); err != nil {
+	if err := cfg.ApplyAPI(18080, 18081); err != nil {
 		t.Fatalf("ApplyAPI() error = %v", err)
 	}
 
@@ -379,7 +379,7 @@ func TestUpsertUser_SingleUserAddAndRemove(t *testing.T) {
 func TestClone_IsIndependent(t *testing.T) {
 	cfg := mustParseConfig(t, testRawConfig)
 	cfg.syncUsers([]*common.User{hy2User("alice@example.com", "alicepass", "hy2-in")})
-	if err := cfg.ApplyAPI(18080); err != nil {
+	if err := cfg.ApplyAPI(18080, 18081); err != nil {
 		t.Fatalf("ApplyAPI() error = %v", err)
 	}
 

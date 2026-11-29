@@ -134,7 +134,7 @@ func TestLiveSmoke_SingBoxProcessStartsAndReportsStats(t *testing.T) {
 	certPath, keyPath := writeSelfSignedCert(t, dir)
 
 	hyPort := freeUDPPort(t)
-	apiPort := singBoxAPIPort(t)
+	apiPort, clashPort := singBoxAPIPorts(t)
 
 	raw := fmt.Sprintf(`{
 		"log": {"level": "debug"},
@@ -172,7 +172,7 @@ func TestLiveSmoke_SingBoxProcessStartsAndReportsStats(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	sb, err := New(ctx, sbConfig, []*common.User{testUser}, apiPort, cfg)
+	sb, err := New(ctx, sbConfig, []*common.User{testUser}, apiPort, clashPort, cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}

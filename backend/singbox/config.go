@@ -249,16 +249,12 @@ func (c *Config) indexInbounds() error {
 // ApplyAPI records the local v2ray_api stats port and injects/refreshes the
 // "experimental.v2ray_api" block. It mirrors xray's Config.ApplyAPI entry point:
 // called once up front after parsing, before the first Start().
-func (c *Config) ApplyAPI(port int) error {
+func (c *Config) ApplyAPI(apiPort, clashPort int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.apiPort = port
-	// clash_api rides on the adjacent port; it hosts the /inbounds/{tag}/users
-	// endpoint our custom sing-box exposes, which lets us swap an inbound's user
-	// set live (no restart). If the port is taken, clash_api simply fails to bind
-	// and the hot-reload call falls back to the restart path - no crash.
-	c.clashPort = port + 1
+	c.apiPort = apiPort
+	c.clashPort = clashPort
 	return c.refreshAPILocked()
 }
 

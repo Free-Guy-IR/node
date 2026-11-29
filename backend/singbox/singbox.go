@@ -23,6 +23,7 @@ import (
 	"github.com/pasarguard/node/backend/singbox/api"
 	"github.com/pasarguard/node/common"
 	"github.com/pasarguard/node/config"
+	"github.com/pasarguard/node/pkg/netutil"
 )
 
 // SingBox is the sing-box-backed implementation of backend.Backend.
@@ -46,10 +47,17 @@ type SingBox struct {
 
 var errShutDown = errors.New("sing-box has been shut down")
 
+func clashPortBesides(apiPort, clashPort int) int {
+	for clashPort == apiPort {
+		clashPort = netutil.FindFreePort()
+	}
+	return clashPort
+}
+
 // New builds and starts a sing-box process from sbConfig, syncs the initial
 // user set into it before the first start, dials its v2ray_api stats port, and
 // waits for it to become healthy. Mirrors xray.New's shape/signature.
-func New(ctx context.Context, sbConfig *Config, users []*common.User, apiPort int, cfg *config.Config) (*SingBox, error) {
+func New(ctx context.Context, sbConfig *Config, users []*common.User, apiPort, clashPort int, cfg *config.Config) (*SingBox, error) {
 	executableAbsolutePath, err := filepath.Abs(cfg.SingBoxExecutablePath)
 	if err != nil {
 		return nil, err
@@ -70,7 +78,7 @@ func New(ctx context.Context, sbConfig *Config, users []*common.User, apiPort in
 
 	start := time.Now()
 
-	if err = sbConfig.ApplyAPI(apiPort); err != nil {
+	if err = sbConfig.ApplyAPI(apiPort, clashPortBesides(apiPort, clashPort)); err != nil {
 		sCancel()
 		return nil, err
 	}
