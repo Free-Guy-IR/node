@@ -97,6 +97,30 @@ func (l *inboundLedger) keep(ctx context.Context, client *api.Client) error {
 	return nil
 }
 
+func (l *inboundLedger) take() [2]map[string]int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	taken := l.pending
+	l.pending = [2]map[string]int64{}
+	return taken
+}
+
+func (l *inboundLedger) adopt(balances [2]map[string]int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for consumer, balance := range balances {
+		for name, value := range balance {
+			if value == 0 {
+				continue
+			}
+			if l.pending[consumer] == nil {
+				l.pending[consumer] = make(map[string]int64)
+			}
+			l.pending[consumer][name] += value
+		}
+	}
+}
+
 func (l *inboundLedger) credit(drained []*statscmd.Stat) {
 	for i := range l.pending {
 		if l.pending[i] == nil {

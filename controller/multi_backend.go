@@ -94,6 +94,7 @@ func (c *Controller) attachBuilt(backendType common.BackendType, newBackend back
 	}
 	c.extras = append(c.extras, extraBackend{backendType: backendType, backend: newBackend})
 	c.mu.Unlock()
+	c.handUnreadCounters(backendType, newBackend)
 	return nil
 }
 
@@ -119,6 +120,7 @@ func (c *Controller) DetachBackend(backendType common.BackendType) error {
 	}
 
 	removed.Shutdown()
+	c.keepUnreadCounters(backendType, removed)
 	return nil
 }
 
@@ -179,6 +181,7 @@ func (c *Controller) shutdownExtras() {
 	for _, extra := range extras {
 		if extra.backend != nil {
 			extra.backend.Shutdown()
+			c.keepUnreadCounters(extra.backendType, extra.backend)
 		}
 	}
 }

@@ -36,6 +36,7 @@ type SingBox struct {
 	cancelFunc context.CancelFunc
 	mu         sync.RWMutex
 	syncMu     sync.Mutex
+	drainMu    sync.Mutex
 	shutDown   bool
 
 	batchMu sync.Mutex
@@ -182,9 +183,12 @@ func (s *SingBox) Shutdown() {
 	// Cancel context first to stop health checks and other goroutines.
 	s.cancelFunc()
 
+	s.drainMu.Lock()
+	s.drainUnreadCounters()
 	if s.core != nil {
 		s.core.Stop()
 	}
+	s.drainMu.Unlock()
 
 	if s.client != nil {
 		s.client.Close()

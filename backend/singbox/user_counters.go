@@ -42,6 +42,28 @@ func (c *userCarry) keep(ctx context.Context, client *api.Client) error {
 	return nil
 }
 
+func (c *userCarry) take() map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	values := c.values
+	c.values = nil
+	return values
+}
+
+func (c *userCarry) adopt(values map[string]int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name, value := range values {
+		if value == 0 {
+			continue
+		}
+		if c.values == nil {
+			c.values = make(map[string]int64)
+		}
+		c.values[name] += value
+	}
+}
+
 func (c *userCarry) read(ctx context.Context, client *api.Client, pattern string, reset bool) (*common.StatResponse, error) {
 	resp, err := client.QueryStats(ctx, pattern, reset)
 	if err != nil {
@@ -80,7 +102,13 @@ func (c *userCarry) merge(pattern string, live []*statscmd.Stat, reset bool) []*
 }
 
 func (s *SingBox) carryUnreadCounters() bool {
-	if s.client == nil || !s.core.Started() {
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+	return s.drainUnreadCounters()
+}
+
+func (s *SingBox) drainUnreadCounters() bool {
+	if s.client == nil || s.core == nil || !s.core.Started() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), counterCarryTimeout)
@@ -99,4 +127,43 @@ func (s *SingBox) keepUnreadCounters(ctx context.Context) bool {
 		answered = false
 	}
 	return answered
+}
+
+var carriedLedgerPrefixes = [...]string{consumerOutbounds: "outbounds|", consumerInbounds: "inbounds|"}
+
+func (s *SingBox) TakeUnreadCounters() map[string]int64 {
+	values := s.users.take()
+	for consumer, balance := range s.inbounds.take() {
+		for name, value := range balance {
+			if value == 0 {
+				continue
+			}
+			if values == nil {
+				values = make(map[string]int64)
+			}
+			values[carriedLedgerPrefixes[consumer]+name] += value
+		}
+	}
+	return values
+}
+
+func (s *SingBox) AdoptUnreadCounters(values map[string]int64) {
+	users := make(map[string]int64)
+	var ledger [2]map[string]int64
+	for name, value := range values {
+		if strings.HasPrefix(name, userCounterPrefix) {
+			users[name] += value
+			continue
+		}
+		for consumer, prefix := range carriedLedgerPrefixes {
+			if counter, ok := strings.CutPrefix(name, prefix); ok {
+				if ledger[consumer] == nil {
+					ledger[consumer] = make(map[string]int64)
+				}
+				ledger[consumer][counter] += value
+			}
+		}
+	}
+	s.users.adopt(users)
+	s.inbounds.adopt(ledger)
 }
