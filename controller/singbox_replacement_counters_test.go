@@ -140,3 +140,49 @@ func TestASingBoxBackendWhoseNextPortIsTakenStartsAndHotReloadsUsers(t *testing.
 	moved := downloadThroughNode(t, "127.0.0.1", inboundPort, carolID, 4<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "3.carol", moved)
 }
+
+func TestASingBoxExtraKeepsItsUnreadTrafficAcrossADetachAndAPrimaryReplacement(t *testing.T) {
+	singBox := singBoxForReplacement(t)
+	var xray string
+	for _, binary := range xrayBinariesForReplacement(t) {
+		xray = binary
+		break
+	}
+	dir := t.TempDir()
+	cfg := config.NewTestConfig(dir, uuid.New())
+	cfg.XrayExecutablePath = xray
+	cfg.XrayAssetsPath = dir
+	cfg.SingBoxExecutablePath = singBox
+	c := New(cfg)
+	t.Cleanup(c.Close)
+
+	primary := replacementRequest(t, "127.0.0.1", netutil.FindFreePort())
+	replaceBackend(t, c, primary)
+	aliceID := uuid.New()
+	extraPort := netutil.FindFreePort()
+	extra := singBoxReplacementRequest(extraPort, singBoxReplacementUser("1.alice", aliceID))
+	attach := func(when string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		if err := c.AttachBackend(ctx, extra); err != nil {
+			t.Fatalf("AttachBackend %s: %v", when, err)
+		}
+	}
+	attach("at the start")
+
+	first := downloadThroughNode(t, "127.0.0.1", extraPort, aliceID, 16<<20)
+	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", first)
+	if err := c.DetachBackend(common.BackendType_SING_BOX); err != nil {
+		t.Fatalf("DetachBackend: %v", err)
+	}
+	attach("after the detach")
+	expectNodeCounters(t, "users after the extra was detached and attached again", countersOf(mustNodeCounters(t, c, common.StatType_UsersStat, true), "1.alice"), map[string]int64{"1.alice|downlink": first})
+
+	second := downloadThroughNode(t, "127.0.0.1", extraPort, aliceID, 8<<20)
+	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", second)
+	replaceBackend(t, c, primary)
+	attach("after the primary was replaced")
+	expectNodeCounters(t, "users after the primary was replaced and the extra attached again", countersOf(mustNodeCounters(t, c, common.StatType_UsersStat, true), "1.alice"), map[string]int64{"1.alice|downlink": second})
+	expectNodeCounters(t, "inbounds of the extra, never read before", countersOf(mustNodeCounters(t, c, common.StatType_Inbounds, true), "vless-in"), map[string]int64{"vless-in|downlink": first + second})
+}
