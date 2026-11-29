@@ -359,25 +359,30 @@ jobs:
           arg_re = re.compile(r'"((?:[^"\\]|\\.)*)"')
           for trace in glob.glob(os.path.join(temp, "exec", "*", "trace.*")):
               package = root + os.path.basename(os.path.dirname(trace)).replace("-", "/")
+              seen = []
               with open(trace, encoding="utf-8", errors="replace") as stream:
                   for line in stream:
                       match = line_re.match(line)
-                      if not match:
-                          continue
-                      when, path, args = float(match.group(1)), match.group(2), arg_re.findall(match.group(3))
-                      name = os.path.basename(path)
-                      if path in core_paths:
-                          binary = core_paths[path]
-                          if binary == "xray" and "stdin:" in args:
-                              kind = "core"
-                          elif binary == "sing-box" and "run" in args:
-                              kind = "core"
-                          elif "version" in args:
-                              kind = "version"
-                          else:
-                              kind = "other"
-                          execs[package].append((when, binary, kind, " ".join(args[1:])))
-                      elif name in ("xray", "sing-box", "xray-stock"):
+                      if match:
+                          seen.append((float(match.group(1)), match.group(2), arg_re.findall(match.group(3))))
+              for index, (when, path, args) in enumerate(seen):
+                  name = os.path.basename(path)
+                  if path in core_paths:
+                      binary = core_paths[path]
+                      if binary == "xray" and "stdin:" in args:
+                          kind = "core"
+                      elif binary == "sing-box" and "run" in args:
+                          kind = "core"
+                      elif "version" in args:
+                          kind = "version"
+                      else:
+                          kind = "other"
+                      execs[package].append((when, binary, kind, " ".join(args[1:])))
+                  elif name in ("xray", "sing-box", "xray-stock") or name.startswith(("xray-", "sing-box-")):
+                      following = os.path.basename(seen[index + 1][1]) if index + 1 < len(seen) else ""
+                      if following == "sleep":
+                          execs[package].append((when, name, "stand-in", path + " " + " ".join(args[1:])))
+                      else:
                           strays.append("%s %s %s" % (package, path, " ".join(args[1:])))
 
           starts = collections.defaultdict(collections.Counter)
@@ -420,6 +425,10 @@ jobs:
                   xray_cores = counts.get("xray core", 0)
                   singbox_cores = counts.get("sing-box core", 0)
                   probes = counts.get("xray version", 0) + counts.get("sing-box version", 0)
+                  stand_ins = sum(value for key, value in counts.items() if key.endswith(" stand-in"))
+                  if stand_ins:
+                      real["tests that ran a sleep stand-in"] += 1
+                  real["sleep stand-in starts"] += stand_ins
                   if xray_cores or singbox_cores:
                       real["tests that started a real core"] += 1
                   if xray_cores:
@@ -429,16 +438,16 @@ jobs:
                   real["xray core starts"] += xray_cores
                   real["sing-box core starts"] += singbox_cores
                   detail = ", ".join("%s %s" % (test[len(name) + 1:], outcome) for test, outcome in subtests)
-                  rows.append((short, name, result, elapsed.get((package, name), 0), xray_cores, singbox_cores, probes, passed, skipped, detail))
+                  rows.append((short, name, result, elapsed.get((package, name), 0), xray_cores, singbox_cores, probes, stand_ins, passed, skipped, detail))
           for stray in strays:
               problems.append("a core binary outside the image copies ran: " + stray)
           for allowed in sorted(allowed_skips):
               key = (root + "backend/xray", allowed)
               reasons = [line.strip() for line in outputs.get(key, []) if "_test.go:" in line]
               print("expected skip %s: %s" % (allowed, reasons[-1] if reasons else results.get(key, "missing")))
-          lines = ["## Results", "", "| package | test | result | seconds | xray cores | sing-box cores | version probes | subtests passed | subtests skipped | subtests |", "|---|---|---|---|---|---|---|---|---|---|"]
-          for short, name, result, seconds, xray_cores, singbox_cores, probes, passed, skipped, detail in rows:
-              lines.append("| %s | %s | %s | %.2f | %d | %d | %d | %d | %d | %s |" % (short, name, result, seconds, xray_cores, singbox_cores, probes, passed, skipped, detail))
+          lines = ["## Results", "", "| package | test | result | seconds | xray cores | sing-box cores | version probes | sleep stand-ins | subtests passed | subtests skipped | subtests |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+          for short, name, result, seconds, xray_cores, singbox_cores, probes, stand_ins, passed, skipped, detail in rows:
+              lines.append("| %s | %s | %s | %.2f | %d | %d | %d | %d | %d | %d | %s |" % (short, name, result, seconds, xray_cores, singbox_cores, probes, stand_ins, passed, skipped, detail))
           lines.append("")
           lines.append("tests: " + ", ".join("%s %d" % item for item in sorted(totals.items())))
           lines.append("real cores: " + ", ".join("%s %d" % item for item in sorted(real.items())) + ", unattributed core execs %d" % unattributed)
