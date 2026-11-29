@@ -239,6 +239,68 @@ jobs:
           cat "$RUNNER_TEMP/evidence.stderr"
           sha256sum /usr/local/bin/xray /usr/local/bin/sing-box
 
+      - name: Run the three live coalesce tests, the known F-R5-SB-1 debt, without gating the job
+        continue-on-error: true
+        env:
+          TEST_INTEGRATION: "true"
+          CGO_ENABLED: "1"
+          XRAY_EXECUTABLE_PATH: /usr/local/bin/xray
+          SINGBOX_SMOKE_BINARY: /usr/local/bin/sing-box
+          SINGBOX_EXECUTABLE_PATH: /usr/local/bin/sing-box
+          COALESCE_TESTS: >-
+            TestLiveSmoke_ConcurrentSyncUserCoalescesIntoOneRestart
+            TestQueueUser_TightSequentialCallsCoalesceIntoOneRestart
+            TestSyncUser_UnchangedUserSetSkipsRestart
+        run: |
+          read -r -a names <<< "${COALESCE_TESTS}"
+          pattern="^($(IFS='|'; echo "${names[*]}"))\$"
+          code=0
+          go test -race -count=1 -json -timeout 20m -run "${pattern}" ./backend/singbox/ > "$RUNNER_TEMP/coalesce.json" 2> "$RUNNER_TEMP/coalesce.stderr" || code=$?
+          echo "${code}" > "$RUNNER_TEMP/coalesce.status"
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+
+          temp = os.environ["RUNNER_TEMP"]
+          names = os.environ["COALESCE_TESTS"].split()
+          results = {}
+          outputs = collections.defaultdict(list)
+          with open(os.path.join(temp, "coalesce.json"), encoding="utf-8") as stream:
+              for raw in stream:
+                  try:
+                      event = json.loads(raw)
+                  except json.JSONDecodeError:
+                      continue
+                  test = event.get("Test")
+                  if not test:
+                      continue
+                  top = test.split("/", 1)[0]
+                  if event.get("Action") == "output":
+                      outputs[top].append(event.get("Output", ""))
+                  elif event.get("Action") in ("pass", "fail", "skip") and "/" not in test:
+                      results[test] = (event["Action"].upper(), event.get("Elapsed", 0))
+          lines = ["## The F-R5-SB-1 coalesce tests, not gating", ""]
+          for name in names:
+              result, seconds = results.get(name, ("MISSING", 0))
+              lines.append("### %s: %s (%.2f s)" % (name, result, seconds))
+              if result != "PASS":
+                  body = [line.rstrip("\n") for line in outputs.get(name, []) if not line.startswith(("=== RUN", "=== PAUSE", "=== CONT"))]
+                  lines.append("")
+                  lines.append("```")
+                  lines.extend(body)
+                  lines.append("```")
+              lines.append("")
+          lines.append("go test exit status: " + open(os.path.join(temp, "coalesce.status")).read().strip())
+          report = "\n".join(lines) + "\n"
+          print(report)
+          with open(os.path.join(temp, "coalesce.txt"), "w", encoding="utf-8") as text:
+              text.write(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(report)
+          PY
+          test "${code}" = 0
+
       - name: Render the results, count the real cores and judge every test
         run: |
           python3 - <<'PY'
@@ -410,6 +472,10 @@ jobs:
             ${{ runner.temp }}/evidence.cores
             ${{ runner.temp }}/evidence.verdict
             ${{ runner.temp }}/exec
+            ${{ runner.temp }}/coalesce.json
+            ${{ runner.temp }}/coalesce.stderr
+            ${{ runner.temp }}/coalesce.status
+            ${{ runner.temp }}/coalesce.txt
           if-no-files-found: error
 
       - name: Fail on a failed, missing or unexpectedly skipped test
