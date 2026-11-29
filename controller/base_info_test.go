@@ -77,7 +77,7 @@ func TestBaseInfoResponseWithoutDegradation(t *testing.T) {
 }
 
 func TestNodeVersionIsPinned(t *testing.T) {
-	if NodeVersion != "0.6.26" {
-		t.Fatalf("NodeVersion = %q, want %q", NodeVersion, "0.6.26")
+	if NodeVersion != "0.6.27" {
+		t.Fatalf("NodeVersion = %q, want %q", NodeVersion, "0.6.27")
 	}
 }
