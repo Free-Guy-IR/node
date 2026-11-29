@@ -74,7 +74,7 @@ func TestReplacingASingBoxBackendCarriesItsUnreadTrafficToTheNextOne(t *testing.
 	request := singBoxReplacementRequest(inboundPort, singBoxReplacementUser("1.alice", aliceID))
 	replaceBackend(t, c, request)
 
-	moved := downloadThroughNode(t, "127.0.0.1", inboundPort, aliceID, 24<<20)
+	moved := downloadThroughNode(t, replacementTrafficHost(t), inboundPort, aliceID, 24<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", moved)
 
 	replaceBackend(t, c, request)
@@ -84,7 +84,7 @@ func TestReplacingASingBoxBackendCarriesItsUnreadTrafficToTheNextOne(t *testing.
 	expectNodeCounters(t, "users read again", countersOf(mustNodeCounters(t, c, common.StatType_UsersStat, true), "1.alice"), map[string]int64{})
 	expectNodeCounters(t, "inbounds read again", countersOf(mustNodeCounters(t, c, common.StatType_Inbounds, true), "vless-in"), map[string]int64{})
 
-	after := downloadThroughNode(t, "127.0.0.1", inboundPort, aliceID, 8<<20)
+	after := downloadThroughNode(t, replacementTrafficHost(t), inboundPort, aliceID, 8<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", after)
 	expectNodeCounters(t, "users after traffic on the new backend", countersOf(mustNodeCounters(t, c, common.StatType_UsersStat, true), "1.alice"), map[string]int64{"1.alice|downlink": after})
 }
@@ -101,7 +101,7 @@ func TestResetReadsRacingSingBoxReplacementsBillEveryByteOnce(t *testing.T) {
 		user:     "1.alice",
 		outbound: "vless-in",
 		download: func(t *testing.T, size int) int64 {
-			return downloadThroughNode(t, "127.0.0.1", inboundPort, aliceID, size)
+			return downloadThroughNode(t, replacementTrafficHost(t), inboundPort, aliceID, size)
 		},
 	})
 	expectNodeCounters(t, "inbounds, never read while the replacements raced", countersOf(mustNodeCounters(t, c, common.StatType_Inbounds, true), "vless-in"), map[string]int64{"vless-in|downlink": moved})
@@ -137,7 +137,7 @@ func TestASingBoxBackendWhoseNextPortIsTakenStartsAndHotReloadsUsers(t *testing.
 	if after := singBoxUptime(t, c); after < before {
 		t.Fatalf("the full sync that adds carol restarted sing-box (uptime %d s, then %d s) instead of reloading its users", before, after)
 	}
-	moved := downloadThroughNode(t, "127.0.0.1", inboundPort, carolID, 4<<20)
+	moved := downloadThroughNode(t, replacementTrafficHost(t), inboundPort, carolID, 4<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "3.carol", moved)
 }
 
@@ -171,7 +171,7 @@ func TestASingBoxExtraKeepsItsUnreadTrafficAcrossADetachAndAPrimaryReplacement(t
 	}
 	attach("at the start")
 
-	first := downloadThroughNode(t, "127.0.0.1", extraPort, aliceID, 16<<20)
+	first := downloadThroughNode(t, replacementTrafficHost(t), extraPort, aliceID, 16<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", first)
 	if err := c.DetachBackend(common.BackendType_SING_BOX); err != nil {
 		t.Fatalf("DetachBackend: %v", err)
@@ -179,7 +179,7 @@ func TestASingBoxExtraKeepsItsUnreadTrafficAcrossADetachAndAPrimaryReplacement(t
 	attach("after the detach")
 	expectNodeCounters(t, "users after the extra was detached and attached again", countersOf(mustNodeCounters(t, c, common.StatType_UsersStat, true), "1.alice"), map[string]int64{"1.alice|downlink": first})
 
-	second := downloadThroughNode(t, "127.0.0.1", extraPort, aliceID, 8<<20)
+	second := downloadThroughNode(t, replacementTrafficHost(t), extraPort, aliceID, 8<<20)
 	waitForNodeDownlink(t, c, common.StatType_UsersStat, "1.alice", second)
 	replaceBackend(t, c, primary)
 	attach("after the primary was replaced")

@@ -4,9 +4,12 @@ import (
 	"math/rand/v2"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -86,4 +89,45 @@ func TestTestPortsStayBelowTheEphemeralRangeAndAreFree(t *testing.T) {
 	if loopbackPortsFree(held.Addr().(*net.TCPAddr).Port, 1) {
 		t.Fatal("a port held by a listener was reported free")
 	}
+}
+
+var (
+	trafficHostOnce sync.Once
+	trafficHost     string
+)
+
+func userTrafficHost(t *testing.T) string {
+	t.Helper()
+	trafficHostOnce.Do(func() {
+		addrs, err := net.InterfaceAddrs()
+		if err != nil {
+			return
+		}
+		var candidates []string
+		for _, addr := range addrs {
+			if ipNet, ok := addr.(*net.IPNet); ok {
+				if ip := ipNet.IP.To4(); ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified() {
+					candidates = append(candidates, ip.String())
+				}
+			}
+		}
+		sort.Strings(candidates)
+		for _, candidate := range candidates {
+			listener, err := net.Listen("tcp4", net.JoinHostPort(candidate, "0"))
+			if err != nil {
+				continue
+			}
+			conn, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+			_ = listener.Close()
+			if err == nil {
+				_ = conn.Close()
+				trafficHost = candidate
+				return
+			}
+		}
+	})
+	if trafficHost == "" {
+		t.Skip("this host has no reachable non-loopback IPv4 address to place user traffic targets on")
+	}
+	return trafficHost
 }
