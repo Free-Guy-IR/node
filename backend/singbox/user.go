@@ -404,6 +404,7 @@ func (s *SingBox) hotReloadUsers(candidate *Config) error {
 	if len(sets) == 0 {
 		return nil
 	}
+	secret := candidate.clashAPISecret()
 	client := &http.Client{Timeout: 5 * time.Second}
 	for tag, set := range sets {
 		endpoint := fmt.Sprintf("http://127.0.0.1:%d/inbounds/%s/users", port, url.PathEscape(tag))
@@ -416,6 +417,9 @@ func (s *SingBox) hotReloadUsers(candidate *Config) error {
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return fmt.Errorf("user hot-reload for %q: %w", tag, err)
@@ -423,7 +427,7 @@ func (s *SingBox) hotReloadUsers(candidate *Config) error {
 		respBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("user hot-reload for %q: status %d: %s", tag, resp.StatusCode, strings.TrimSpace(string(respBody)))
+			return fmt.Errorf("user hot-reload for %q: status %d: %s", tag, resp.StatusCode, strings.TrimSpace(withoutSecret(string(respBody), secret)))
 		}
 	}
 	return nil
@@ -471,4 +475,11 @@ func (s *SingBox) restorePreviousConfig(previous *Config) error {
 
 	s.setConfig(previous)
 	return nil
+}
+
+func withoutSecret(text, secret string) string {
+	if secret == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, secret, maskedClashSecret)
 }

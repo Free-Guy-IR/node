@@ -1,6 +1,8 @@
 package singbox
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -29,6 +31,24 @@ type Config struct {
 	inbounds  map[string]*protoInbound // tag -> inbound (any supported proxy type)
 	apiPort   int                      // 0 until ApplyAPI is called
 	clashPort int                      // local clash_api controller port, for live user hot-reload; 0 until ApplyAPI
+
+	clashSecret string
+}
+
+const maskedClashSecret = "redacted"
+
+var loopbackGuardCIDRs = []any{
+	"127.0.0.0/8", "0.0.0.0/8", "169.254.0.0/16",
+	"::1/128", "::/128", "fe80::/10",
+	"::ffff:127.0.0.0/104", "::ffff:0.0.0.0/104", "::ffff:169.254.0.0/112",
+}
+
+func newClashSecret() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
 }
 
 // supportedInboundTypes is the set of sing-box inbound "type" values whose
@@ -250,12 +270,18 @@ func (c *Config) indexInbounds() error {
 // "experimental.v2ray_api" block. It mirrors xray's Config.ApplyAPI entry point:
 // called once up front after parsing, before the first Start().
 func (c *Config) ApplyAPI(apiPort, clashPort int) error {
+	secret, err := newClashSecret()
+	if err != nil {
+		return err
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.apiPort = apiPort
 	c.clashPort = clashPort
-	return c.refreshAPILocked()
+	c.clashSecret = secret
+	return c.refreshAPILocked(false)
 }
 
 // refreshAPILocked (re)writes the experimental.v2ray_api block so that its
@@ -264,7 +290,7 @@ func (c *Config) ApplyAPI(apiPort, clashPort int) error {
 // per-user counter for names present in "stats.users" *at process start* - unlike
 // xray there is no live "add user" API call, so this must be current every time
 // we are about to (re)start the process. Called from ApplyAPI and from ToBytes.
-func (c *Config) refreshAPILocked() error {
+func (c *Config) refreshAPILocked(revealSecret bool) error {
 	if c.apiPort == 0 {
 		return nil
 	}
@@ -294,14 +320,18 @@ func (c *Config) refreshAPILocked() error {
 			"users":    c.allUserEmailsLocked(),
 		},
 	}
-	// clash_api is bound to loopback only; it carries the custom
-	// /inbounds/{tag}/users endpoint used for live user hot-reload. Left
-	// unauthenticated because it is reachable only from this host (node and
-	// sing-box share the network namespace).
 	if c.clashPort != 0 {
-		experimental["clash_api"] = map[string]any{
+		clashAPI := map[string]any{
 			"external_controller": fmt.Sprintf("127.0.0.1:%d", c.clashPort),
 		}
+		switch {
+		case c.clashSecret == "":
+		case revealSecret:
+			clashAPI["secret"] = c.clashSecret
+		default:
+			clashAPI["secret"] = maskedClashSecret
+		}
+		experimental["clash_api"] = clashAPI
 	}
 	c.root["experimental"] = experimental
 
@@ -314,6 +344,43 @@ func (c *Config) ClashPort() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.clashPort
+}
+
+func (c *Config) clashAPISecret() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.clashSecret
+}
+
+func (c *Config) guardedRouteLocked() map[string]any {
+	if len(c.inbounds) == 0 {
+		return nil
+	}
+	tags := make([]string, 0, len(c.inbounds))
+	for tag := range c.inbounds {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	inbound := make([]any, 0, len(tags))
+	for _, tag := range tags {
+		inbound = append(inbound, tag)
+	}
+
+	route := make(map[string]any)
+	if panel, ok := c.root["route"].(map[string]any); ok {
+		for key, value := range panel {
+			route[key] = value
+		}
+	}
+	rules := []any{
+		map[string]any{"inbound": inbound, "action": "resolve"},
+		map[string]any{"inbound": inbound, "ip_cidr": loopbackGuardCIDRs, "action": "reject"},
+	}
+	if panelRules, ok := route["rules"].([]any); ok {
+		rules = append(rules, panelRules...)
+	}
+	route["rules"] = rules
+	return route
 }
 
 // inboundUserSet is one indexed inbound's protocol type plus its current user
@@ -362,22 +429,36 @@ func (c *Config) allUserEmailsLocked() []string {
 	return emails
 }
 
-// ToBytes rebuilds each indexed inbound's "users" array and the
-// experimental.v2ray_api "stats.users" list from current state, then marshals
-// the whole tree as pretty-printed JSON ready to write to the config file
-// sing-box is started with.
 func (c *Config) ToBytes() ([]byte, error) {
+	return c.render(false)
+}
+
+func (c *Config) coreBytes() ([]byte, error) {
+	return c.render(true)
+}
+
+func (c *Config) render(revealSecret bool) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	for _, inbound := range c.inbounds {
 		inbound.obj["users"] = inbound.sortedUserObjects()
 	}
-	if err := c.refreshAPILocked(); err != nil {
+	if err := c.refreshAPILocked(revealSecret); err != nil {
 		return nil, err
 	}
+	if revealSecret {
+		defer func() { _ = c.refreshAPILocked(false) }()
+	}
 
-	return json.MarshalIndent(c.root, "", "    ")
+	root := make(map[string]any, len(c.root)+1)
+	for key, value := range c.root {
+		root[key] = value
+	}
+	if route := c.guardedRouteLocked(); route != nil {
+		root["route"] = route
+	}
+	return json.MarshalIndent(root, "", "    ")
 }
 
 // Clone returns an independent deep copy of the config (including the current
@@ -395,7 +476,7 @@ func (c *Config) Clone() (*Config, error) {
 	for _, inbound := range c.inbounds {
 		inbound.obj["users"] = inbound.sortedUserObjects()
 	}
-	if err := c.refreshAPILocked(); err != nil {
+	if err := c.refreshAPILocked(false); err != nil {
 		return nil, err
 	}
 
@@ -410,6 +491,7 @@ func (c *Config) Clone() (*Config, error) {
 	}
 	cloned.apiPort = c.apiPort
 	cloned.clashPort = c.clashPort
+	cloned.clashSecret = c.clashSecret
 
 	return cloned, nil
 }

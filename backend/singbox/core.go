@@ -187,7 +187,7 @@ func (c *Core) Stopping() bool {
 }
 
 func (c *Core) Start(sbConfig *Config) error {
-	bytesConfig, err := sbConfig.ToBytes()
+	bytesConfig, err := sbConfig.coreBytes()
 	if err != nil {
 		return err
 	}
