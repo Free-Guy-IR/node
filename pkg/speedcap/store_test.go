@@ -388,3 +388,17 @@ func TestStaleNamesEveryEntryWhoseCapIsNotInForce(t *testing.T) {
 	requireCap(t, s, "v", 10_000_000)
 	requireCoreMatches(t, s, core)
 }
+
+func TestStaleComparesTheUploadCapToo(t *testing.T) {
+	s, core := newSyncedStore(t)
+	apply(t, s, core, diff(e("x", 10_000_000, 5_000_000, 5)))
+
+	outcome := apply(t, s, core, diff(e("x", 10_000_000, 7_000_000, 5)))
+	if !reflect.DeepEqual(outcome.Stale, []string{"x"}) {
+		t.Fatalf("an equal revision whose upload cap differs answered stale %v, want [x]", outcome.Stale)
+	}
+	outcome = apply(t, s, core, diff(e("x", 10_000_000, 5_000_000, 5)))
+	if len(outcome.Stale) != 0 {
+		t.Fatalf("an equal revision with both caps in force answered stale %v", outcome.Stale)
+	}
+}
