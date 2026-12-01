@@ -344,7 +344,6 @@ final_copies='--from=builder /src/main /app/main
 --from=xray-builder /out/xray /usr/local/bin/xray
 --from=geo-assets /geo/geoip.dat /usr/local/share/xray/geoip.dat
 --from=geo-assets /geo/geosite.dat /usr/local/share/xray/geosite.dat
---from=singbox-builder /out/sing-box /usr/local/bin/sing-box
 --from=filter-assets /assets/pgfilter.dat /usr/local/share/xray/pgfilter.dat
 --from=filter-assets /assets/pgfilter_index.json /usr/local/share/xray/pgfilter_index.json'
 git_move_re='(^|[^[:alnum:]_.-])git[[:space:]]+(-[^[:space:]]+[[:space:]]+)*(checkout|reset|switch|restore|pull|merge|rebase|cherry-pick|am|fetch|stash|clone|read-tree|update-index|worktree|submodule)([[:space:]]|$)'
@@ -766,7 +765,7 @@ while IFS=$'\t' read -r safety element; do
     fi
     if [ "$final_stage" = 1 ] && [ "$keyword" = COPY ] && ! final_copy_allowed "$element"; then
       checked=$((checked + 1))
-      refuse "the Dockerfile final stage runs '${element:0:120}', which is not one of the image's own copies (/app/main from builder, /usr/local/bin/xray from xray-builder, /usr/local/bin/sing-box from singbox-builder and the four /usr/local/share/xray files from geo-assets and filter-assets), so it can replace /usr/local/bin/xray or write a .env that ./main loads"
+      refuse "the Dockerfile final stage runs '${element:0:120}', which is not one of the image's own copies (/app/main from builder, /usr/local/bin/xray from xray-builder and the four /usr/local/share/xray files from geo-assets and filter-assets), so it can replace /usr/local/bin/xray or write a .env that ./main loads"
     fi
     if [ "$final_stage" = 1 ] && ! final_stage_inst_allowed "$keyword" "$element"; then
       checked=$((checked + 1))

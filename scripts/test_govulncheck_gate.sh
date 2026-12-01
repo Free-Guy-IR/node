@@ -249,10 +249,10 @@ check n2-patch-for-other-module 1 "FAIL GO-2026-7001 golang.org/x/net@v0.60.0 is
 
 fixture n2-patch-applied-in-other-stage
 cat >"$tmp/n2-patch-applied-in-other-stage/Dockerfile" <<EOF
-FROM golang:1.26.10-alpine AS singbox-builder
+FROM golang:1.26.10-alpine AS builder
 COPY patches/$patch /patches/$patch
 RUN git init -q . \\
- && git remote add origin https://github.com/SagerNet/sing-box.git \\
+ && git remote add origin https://github.com/PasarGuard/node.git \\
  && git apply --verbose /patches/$patch
 
 FROM golang:1.26.10-alpine AS xray-builder
