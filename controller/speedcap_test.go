@@ -55,6 +55,19 @@ func speedController(t *testing.T, b backend.Backend, backendType common.Backend
 	return &Controller{backend: b, primaryType: backendType, speedCaps: speedcap.Open(filepath.Join(t.TempDir(), "speedcaps.json"))}
 }
 
+func syncedSpeedController(t *testing.T, fake *fakeSpeedBackend) *Controller {
+	t.Helper()
+	c := speedController(t, fake, common.BackendType_XRAY)
+	if err := c.speedCaps.Sync(context.Background(), fake.PushSpeedCaps); err != nil {
+		t.Fatal(err)
+	}
+	if c.speedCaps.Dirty() {
+		t.Fatal("the store is still dirty after the core took the whole set")
+	}
+	fake.pushes = nil
+	return c
+}
+
 func speedEntryRequest(email string, down, revision uint64) *common.SetUserSpeedsRequest {
 	return &common.SetUserSpeedsRequest{Entries: []*common.SpeedEntry{{Email: email, DownBps: down, Revision: revision}}}
 }
@@ -95,8 +108,9 @@ func TestSpeedCapsOnAnUnpatchedCoreAreUnsupported(t *testing.T) {
 }
 
 func TestSpeedCapsAreRetriedUntilTheCoreTakesThem(t *testing.T) {
-	fake := &fakeSpeedBackend{failures: []error{errors.New("connection refused")}}
-	c := speedController(t, fake, common.BackendType_XRAY)
+	fake := &fakeSpeedBackend{}
+	c := syncedSpeedController(t, fake)
+	fake.failures = []error{errors.New("connection refused")}
 	_, err := c.ApplyUserSpeeds(context.Background(), speedEntryRequest("12", 10_000_000, 1))
 	requireCode(t, err, codes.Unavailable)
 
@@ -145,8 +159,9 @@ func TestSpeedCapResponseCarriesRejectionsAndTheHighWater(t *testing.T) {
 }
 
 func TestARetryAfterAFailedCoreApplyIsAppliedAndNotStale(t *testing.T) {
-	fake := &fakeSpeedBackend{failures: []error{errors.New("connection refused")}, core: speedcap.NewMemoryStore()}
-	c := speedController(t, fake, common.BackendType_XRAY)
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := syncedSpeedController(t, fake)
+	fake.failures = []error{errors.New("connection refused")}
 
 	_, err := c.ApplyUserSpeeds(context.Background(), speedEntryRequest("12", 10_000_000, 1))
 	requireCode(t, err, codes.Unavailable)
