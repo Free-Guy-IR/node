@@ -79,6 +79,7 @@ COPY patches/xray-gorilla-websocket-mask-key.patch /patches/xray-gorilla-websock
 COPY patches/xray-grpc-1.83.2.patch /patches/xray-grpc-1.83.2.patch
 COPY patches/xray-http-100-continue.patch /patches/xray-http-100-continue.patch
 COPY patches/xray-listener-mptcp-off.patch /patches/xray-listener-mptcp-off.patch
+COPY patches/xray-per-user-speed-cap.patch /patches/xray-per-user-speed-cap.patch
 COPY patches/xray-pinned-ca-servername.patch /patches/xray-pinned-ca-servername.patch
 COPY patches/xray-quic-sniff.patch /patches/xray-quic-sniff.patch
 COPY patches/xray-router-race.patch /patches/xray-router-race.patch
@@ -100,7 +101,6 @@ COPY patches/xray-udp-conn-cancel-race.patch /patches/xray-udp-conn-cancel-race.
 COPY patches/xray-udp-dispatcher-closed-race.patch /patches/xray-udp-dispatcher-closed-race.patch
 COPY patches/xray-zstd-brotli-cert-decompression.patch /patches/xray-zstd-brotli-cert-decompression.patch
 COPY patches/xray-zz-reality-e1986a4d31ca.patch /patches/xray-zz-reality-e1986a4d31ca.patch
-COPY patches/xray-per-user-speed-cap.patch /patches/xray-per-user-speed-cap.patch
 RUN git init -q . \
  && git remote add origin https://github.com/XTLS/Xray-core.git \
  && git fetch -q --depth 1 origin ${XRAY_COMMIT} \
@@ -169,6 +169,16 @@ RUN git init -q . \
  && grep -qF "lc.SetMultipathTCP(sockopt.TcpMptcp)" transport/internet/system_listener.go \
  && ! grep -qF "lc.SetMultipathTCP(true)" transport/internet/system_listener.go \
  && grep -qF "func TestATCPListenerIsPlainTCPUnlessItsSocketSettingsAskForMPTCP" transport/internet/system_listener_mptcp_test.go \
+ && git apply --verbose /patches/xray-per-user-speed-cap.patch \
+ && grep -qF "func (op *SetUserSpeedsOperation) ApplyInbound(ctx context.Context, _ inbound.Handler) error {" app/proxyman/speedcap/operation.go \
+ && grep -qF "message SetUserSpeedsOperation {" app/proxyman/speedcap/config.proto \
+ && grep -qF "FileEnv      = \"XRAY_SPEED_CAP_FILE\"" app/proxyman/speedcap/registry.go \
+ && grep -qF "outboundLink.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Downlink, outboundLink.Writer)" app/dispatcher/default.go \
+ && grep -qF "inboundLink.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Uplink, inboundLink.Writer)" app/dispatcher/default.go \
+ && grep -qF "link.Reader = speedcap.NewReader(ctx, user.Email, link.Reader)" app/dispatcher/default.go \
+ && grep -qF "link.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Downlink, link.Writer)" app/dispatcher/default.go \
+ && grep -qF "var splice = inbound.CanSpliceCopy == 1 && !speedcap.CappedUser(inbound.User)" proxy/proxy.go \
+ && grep -qF "w, capped, err := spliceUntilCapped(tc, readerConn, inbound.User)" proxy/proxy.go \
  && git apply --verbose /patches/xray-pinned-ca-servername.patch \
  && grep -qF 'return errors.New("Pinning CA needs a valid ServerName")' transport/internet/tls/config.go \
  && grep -qF "config := tlsConfig.GetTLSConfig(tls.WithDestination(dest))" transport/internet/grpc/dial.go \
@@ -303,17 +313,7 @@ RUN git init -q . \
  && grep -q "github.com/andybalholm/brotli v1.2.7 // indirect$" go.mod \
  && grep -q "github.com/klauspost/compress v1.20.2 // indirect$" go.mod \
  && git apply --verbose /patches/xray-zz-reality-e1986a4d31ca.patch \
- && grep -q "github.com/xtls/reality v0.0.0-20260908045812-e1986a4d31ca$" go.mod \
- && git apply --verbose /patches/xray-per-user-speed-cap.patch \
- && grep -qF "func (op *SetUserSpeedsOperation) ApplyInbound(ctx context.Context, _ inbound.Handler) error {" app/proxyman/speedcap/operation.go \
- && grep -qF "message SetUserSpeedsOperation {" app/proxyman/speedcap/config.proto \
- && grep -qF "FileEnv      = \"XRAY_SPEED_CAP_FILE\"" app/proxyman/speedcap/registry.go \
- && grep -qF "outboundLink.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Downlink, outboundLink.Writer)" app/dispatcher/default.go \
- && grep -qF "inboundLink.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Uplink, inboundLink.Writer)" app/dispatcher/default.go \
- && grep -qF "link.Reader = speedcap.NewReader(ctx, user.Email, link.Reader)" app/dispatcher/default.go \
- && grep -qF "link.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Downlink, link.Writer)" app/dispatcher/default.go \
- && grep -qF "var splice = inbound.CanSpliceCopy == 1 && !speedcap.CappedUser(inbound.User)" proxy/proxy.go \
- && grep -qF "w, capped, err := spliceUntilCapped(tc, readerConn, inbound.User)" proxy/proxy.go
+ && grep -q "github.com/xtls/reality v0.0.0-20260908045812-e1986a4d31ca$" go.mod
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w -buildid=" \
     -o /out/xray ./main \
