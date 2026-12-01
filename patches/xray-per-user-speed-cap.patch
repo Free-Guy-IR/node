@@ -1,0 +1,2500 @@
+diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
+index 5441ff3..e6d9ee4 100644
+--- a/app/dispatcher/default.go
++++ b/app/dispatcher/default.go
+@@ -7,6 +7,7 @@ import (
+ 	"sync"
+ 	"time"
+ 
++	"github.com/xtls/xray-core/app/proxyman/speedcap"
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+@@ -160,6 +161,8 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
+ 	}
+ 
+ 	if user != nil && len(user.Email) > 0 {
++		inboundLink.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Uplink, inboundLink.Writer)
++		outboundLink.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Downlink, outboundLink.Writer)
+ 		p := d.policy.ForLevel(user.Level)
+ 		if p.Stats.UserUplink {
+ 			name := "user>>>" + user.Email + ">>>traffic>>>uplink"
+@@ -200,6 +203,10 @@ func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
+ 		user = sessionInbound.User
+ 	}
+ 
++	if user != nil && len(user.Email) > 0 {
++		link.Reader = speedcap.NewReader(ctx, user.Email, link.Reader)
++		link.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Downlink, link.Writer)
++	}
+ 	link.Reader = &buf.TimeoutWrapperReader{Reader: link.Reader}
+ 
+ 	if user != nil && len(user.Email) > 0 {
+diff --git a/app/dispatcher/speedcap_test.go b/app/dispatcher/speedcap_test.go
+new file mode 100644
+index 0000000..0674c1a
+--- /dev/null
++++ b/app/dispatcher/speedcap_test.go
+@@ -0,0 +1,102 @@
++package dispatcher_test
++
++import (
++	"context"
++	"math"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/app/dispatcher"
++	"github.com/xtls/xray-core/app/policy"
++	"github.com/xtls/xray-core/app/proxyman/speedcap"
++	"github.com/xtls/xray-core/app/stats"
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/protocol"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/transport"
++)
++
++type nullWriter struct{}
++
++func (nullWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	buf.ReleaseMulti(mb)
++	return nil
++}
++
++type endlessReader struct{}
++
++func (endlessReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
++	b := buf.New()
++	b.Extend(buf.Size)
++	return buf.MultiBuffer{b}, nil
++}
++
++func TestWrapLinkCapsTheUserAndKeepsTheStatsWriterOutermost(t *testing.T) {
++	const email = "dispatcher-speedcap@test"
++	ctx := context.Background()
++	manager, err := stats.NewManager(ctx, &stats.Config{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	policies, err := policy.New(ctx, &policy.Config{Level: map[uint32]*policy.Policy{
++		0: {Stats: &policy.Policy_Stats{UserUplink: true, UserDownlink: true}},
++	}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	speedcap.Default().Apply([]speedcap.Entry{{Email: email, Down: 8_000_000, Revision: 1}}, false, 0)
++	defer speedcap.Default().Apply([]speedcap.Entry{{Email: email, Revision: 2}}, false, 0)
++
++	connCtx := session.ContextWithInbound(ctx, &session.Inbound{
++		User:   &protocol.MemoryUser{Email: email},
++		Source: net.TCPDestination(net.LocalHostIP, 40000),
++	})
++	link := dispatcher.WrapLink(connCtx, policies, manager, &transport.Link{Reader: endlessReader{}, Writer: nullWriter{}})
++
++	statWriter, ok := link.Writer.(*dispatcher.SizeStatWriter)
++	if !ok {
++		t.Fatalf("the downlink writer is %T, the user stats writer must stay outermost for splice accounting", link.Writer)
++	}
++	if _, ok := statWriter.Writer.(*speedcap.Writer); !ok {
++		t.Fatalf("the user stats writer wraps %T, not the speed cap writer", statWriter.Writer)
++	}
++	timeoutReader, ok := link.Reader.(*buf.TimeoutWrapperReader)
++	if !ok {
++		t.Fatalf("the uplink reader is %T, sniffing needs the timeout wrapper outermost", link.Reader)
++	}
++	if _, ok := timeoutReader.Reader.(*speedcap.Reader); !ok {
++		t.Fatalf("the timeout wrapper reads from %T, not the speed cap reader", timeoutReader.Reader)
++	}
++
++	var written int64
++	warm := time.Now()
++	for time.Since(warm) < 1500*time.Millisecond {
++		written += buf.Size
++		if err := link.Writer.WriteMultiBuffer(endlessChunk()); err != nil {
++			t.Fatal(err)
++		}
++	}
++	measured := int64(0)
++	start := time.Now()
++	for time.Since(start) < 4*time.Second {
++		measured += buf.Size
++		written += buf.Size
++		if err := link.Writer.WriteMultiBuffer(endlessChunk()); err != nil {
++			t.Fatal(err)
++		}
++	}
++	mbps := float64(measured) * 8 / time.Since(start).Seconds() / 1e6
++	if math.Abs(mbps-8) > 0.8 {
++		t.Fatalf("a capped user's downlink ran at %.2f Mbit/s, want 8 +-10%%", mbps)
++	}
++	counter := manager.GetCounter("user>>>" + email + ">>>traffic>>>downlink")
++	if counter == nil || counter.Value() != written {
++		t.Fatalf("the user downlink counter does not match the bytes written: counter %v, written %d", counter, written)
++	}
++}
++
++func endlessChunk() buf.MultiBuffer {
++	mb, _ := endlessReader{}.ReadMultiBuffer()
++	return mb
++}
+diff --git a/app/proxyman/speedcap/bucket.go b/app/proxyman/speedcap/bucket.go
+new file mode 100644
+index 0000000..7612a90
+--- /dev/null
++++ b/app/proxyman/speedcap/bucket.go
+@@ -0,0 +1,109 @@
++package speedcap
++
++import (
++	"context"
++	"sync"
++	"time"
++)
++
++const burstWindow = time.Second
++
++type bucket struct {
++	mu      sync.Mutex
++	rate    float64
++	burst   float64
++	tokens  float64
++	last    time.Time
++	used    time.Time
++	changed chan struct{}
++}
++
++func bytesPerSecond(bps uint64) float64 {
++	return float64(bps) / 8
++}
++
++func newBucket(bps uint64, now time.Time) *bucket {
++	rate := bytesPerSecond(bps)
++	burst := rate * burstWindow.Seconds()
++	return &bucket{rate: rate, burst: burst, tokens: burst, last: now, used: now, changed: make(chan struct{})}
++}
++
++func (b *bucket) refillLocked(now time.Time) {
++	if elapsed := now.Sub(b.last); elapsed > 0 {
++		b.tokens = min(b.burst, b.tokens+elapsed.Seconds()*b.rate)
++		b.last = now
++	}
++}
++
++func (b *bucket) reserve(n int64, now time.Time) (time.Duration, float64, <-chan struct{}) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	b.used = now
++	if b.rate <= 0 {
++		return 0, 0, nil
++	}
++	b.refillLocked(now)
++	b.tokens -= float64(n)
++	if b.tokens >= 0 {
++		return 0, b.rate, nil
++	}
++	return time.Duration(-b.tokens / b.rate * float64(time.Second)), b.rate, b.changed
++}
++
++func (b *bucket) current() (float64, <-chan struct{}) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	return b.rate, b.changed
++}
++
++func (b *bucket) setRate(bps uint64, now time.Time) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	b.refillLocked(now)
++	b.rate = bytesPerSecond(bps)
++	b.burst = b.rate * burstWindow.Seconds()
++	b.tokens = min(b.tokens, b.burst)
++	close(b.changed)
++	b.changed = make(chan struct{})
++}
++
++func (b *bucket) idleFor(now time.Time) time.Duration {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	b.refillLocked(now)
++	if b.tokens < 0 {
++		return 0
++	}
++	return now.Sub(b.used)
++}
++
++func (b *bucket) wait(ctx context.Context, n int64, clock func() time.Time) {
++	now := clock()
++	delay, rate, changed := b.reserve(n, now)
++	if delay <= 0 {
++		return
++	}
++	deadline := now.Add(delay)
++	timer := time.NewTimer(delay)
++	defer timer.Stop()
++	for {
++		select {
++		case <-timer.C:
++			return
++		case <-ctx.Done():
++			return
++		case <-changed:
++			next, nextChanged := b.current()
++			if next <= 0 {
++				return
++			}
++			now = clock()
++			remaining := time.Duration(float64(deadline.Sub(now)) * rate / next)
++			if remaining <= 0 {
++				return
++			}
++			rate, changed, deadline = next, nextChanged, now.Add(remaining)
++			timer.Reset(remaining)
++		}
++	}
++}
+diff --git a/app/proxyman/speedcap/config.pb.go b/app/proxyman/speedcap/config.pb.go
+new file mode 100644
+index 0000000..5392d36
+--- /dev/null
++++ b/app/proxyman/speedcap/config.pb.go
+@@ -0,0 +1,218 @@
++// Code generated by protoc-gen-go. DO NOT EDIT.
++// versions:
++// 	protoc-gen-go v1.36.11
++// 	protoc        v7.36.2
++// source: app/proxyman/speedcap/config.proto
++
++package speedcap
++
++import (
++	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
++	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
++	reflect "reflect"
++	sync "sync"
++	unsafe "unsafe"
++)
++
++const (
++	// Verify that this generated code is sufficiently up-to-date.
++	_ = protoimpl.EnforceVersion(20 - protoimpl.MinVersion)
++	// Verify that runtime/protoimpl is sufficiently up-to-date.
++	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
++)
++
++type SpeedEntry struct {
++	state         protoimpl.MessageState `protogen:"open.v1"`
++	Email         string                 `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
++	DownBps       uint64                 `protobuf:"varint,2,opt,name=down_bps,json=downBps,proto3" json:"down_bps,omitempty"`
++	UpBps         uint64                 `protobuf:"varint,3,opt,name=up_bps,json=upBps,proto3" json:"up_bps,omitempty"`
++	Revision      uint64                 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
++	unknownFields protoimpl.UnknownFields
++	sizeCache     protoimpl.SizeCache
++}
++
++func (x *SpeedEntry) Reset() {
++	*x = SpeedEntry{}
++	mi := &file_app_proxyman_speedcap_config_proto_msgTypes[0]
++	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++	ms.StoreMessageInfo(mi)
++}
++
++func (x *SpeedEntry) String() string {
++	return protoimpl.X.MessageStringOf(x)
++}
++
++func (*SpeedEntry) ProtoMessage() {}
++
++func (x *SpeedEntry) ProtoReflect() protoreflect.Message {
++	mi := &file_app_proxyman_speedcap_config_proto_msgTypes[0]
++	if x != nil {
++		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++		if ms.LoadMessageInfo() == nil {
++			ms.StoreMessageInfo(mi)
++		}
++		return ms
++	}
++	return mi.MessageOf(x)
++}
++
++// Deprecated: Use SpeedEntry.ProtoReflect.Descriptor instead.
++func (*SpeedEntry) Descriptor() ([]byte, []int) {
++	return file_app_proxyman_speedcap_config_proto_rawDescGZIP(), []int{0}
++}
++
++func (x *SpeedEntry) GetEmail() string {
++	if x != nil {
++		return x.Email
++	}
++	return ""
++}
++
++func (x *SpeedEntry) GetDownBps() uint64 {
++	if x != nil {
++		return x.DownBps
++	}
++	return 0
++}
++
++func (x *SpeedEntry) GetUpBps() uint64 {
++	if x != nil {
++		return x.UpBps
++	}
++	return 0
++}
++
++func (x *SpeedEntry) GetRevision() uint64 {
++	if x != nil {
++		return x.Revision
++	}
++	return 0
++}
++
++type SetUserSpeedsOperation struct {
++	state            protoimpl.MessageState `protogen:"open.v1"`
++	Entries          []*SpeedEntry          `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
++	ReplaceAll       bool                   `protobuf:"varint,2,opt,name=replace_all,json=replaceAll,proto3" json:"replace_all,omitempty"`
++	SnapshotRevision uint64                 `protobuf:"varint,3,opt,name=snapshot_revision,json=snapshotRevision,proto3" json:"snapshot_revision,omitempty"`
++	unknownFields    protoimpl.UnknownFields
++	sizeCache        protoimpl.SizeCache
++}
++
++func (x *SetUserSpeedsOperation) Reset() {
++	*x = SetUserSpeedsOperation{}
++	mi := &file_app_proxyman_speedcap_config_proto_msgTypes[1]
++	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++	ms.StoreMessageInfo(mi)
++}
++
++func (x *SetUserSpeedsOperation) String() string {
++	return protoimpl.X.MessageStringOf(x)
++}
++
++func (*SetUserSpeedsOperation) ProtoMessage() {}
++
++func (x *SetUserSpeedsOperation) ProtoReflect() protoreflect.Message {
++	mi := &file_app_proxyman_speedcap_config_proto_msgTypes[1]
++	if x != nil {
++		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++		if ms.LoadMessageInfo() == nil {
++			ms.StoreMessageInfo(mi)
++		}
++		return ms
++	}
++	return mi.MessageOf(x)
++}
++
++// Deprecated: Use SetUserSpeedsOperation.ProtoReflect.Descriptor instead.
++func (*SetUserSpeedsOperation) Descriptor() ([]byte, []int) {
++	return file_app_proxyman_speedcap_config_proto_rawDescGZIP(), []int{1}
++}
++
++func (x *SetUserSpeedsOperation) GetEntries() []*SpeedEntry {
++	if x != nil {
++		return x.Entries
++	}
++	return nil
++}
++
++func (x *SetUserSpeedsOperation) GetReplaceAll() bool {
++	if x != nil {
++		return x.ReplaceAll
++	}
++	return false
++}
++
++func (x *SetUserSpeedsOperation) GetSnapshotRevision() uint64 {
++	if x != nil {
++		return x.SnapshotRevision
++	}
++	return 0
++}
++
++var File_app_proxyman_speedcap_config_proto protoreflect.FileDescriptor
++
++const file_app_proxyman_speedcap_config_proto_rawDesc = "" +
++	"\n" +
++	"\"app/proxyman/speedcap/config.proto\x12\x1axray.app.proxyman.speedcap\"p\n" +
++	"\n" +
++	"SpeedEntry\x12\x14\n" +
++	"\x05email\x18\x01 \x01(\tR\x05email\x12\x19\n" +
++	"\bdown_bps\x18\x02 \x01(\x04R\adownBps\x12\x15\n" +
++	"\x06up_bps\x18\x03 \x01(\x04R\x05upBps\x12\x1a\n" +
++	"\brevision\x18\x04 \x01(\x04R\brevision\"\xa8\x01\n" +
++	"\x16SetUserSpeedsOperation\x12@\n" +
++	"\aentries\x18\x01 \x03(\v2&.xray.app.proxyman.speedcap.SpeedEntryR\aentries\x12\x1f\n" +
++	"\vreplace_all\x18\x02 \x01(\bR\n" +
++	"replaceAll\x12+\n" +
++	"\x11snapshot_revision\x18\x03 \x01(\x04R\x10snapshotRevisionBp\n" +
++	"\x1ecom.xray.app.proxyman.speedcapP\x01Z/github.com/xtls/xray-core/app/proxyman/speedcap\xaa\x02\x1aXray.App.Proxyman.Speedcapb\x06proto3"
++
++var (
++	file_app_proxyman_speedcap_config_proto_rawDescOnce sync.Once
++	file_app_proxyman_speedcap_config_proto_rawDescData []byte
++)
++
++func file_app_proxyman_speedcap_config_proto_rawDescGZIP() []byte {
++	file_app_proxyman_speedcap_config_proto_rawDescOnce.Do(func() {
++		file_app_proxyman_speedcap_config_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_app_proxyman_speedcap_config_proto_rawDesc), len(file_app_proxyman_speedcap_config_proto_rawDesc)))
++	})
++	return file_app_proxyman_speedcap_config_proto_rawDescData
++}
++
++var file_app_proxyman_speedcap_config_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
++var file_app_proxyman_speedcap_config_proto_goTypes = []any{
++	(*SpeedEntry)(nil),             // 0: xray.app.proxyman.speedcap.SpeedEntry
++	(*SetUserSpeedsOperation)(nil), // 1: xray.app.proxyman.speedcap.SetUserSpeedsOperation
++}
++var file_app_proxyman_speedcap_config_proto_depIdxs = []int32{
++	0, // 0: xray.app.proxyman.speedcap.SetUserSpeedsOperation.entries:type_name -> xray.app.proxyman.speedcap.SpeedEntry
++	1, // [1:1] is the sub-list for method output_type
++	1, // [1:1] is the sub-list for method input_type
++	1, // [1:1] is the sub-list for extension type_name
++	1, // [1:1] is the sub-list for extension extendee
++	0, // [0:1] is the sub-list for field type_name
++}
++
++func init() { file_app_proxyman_speedcap_config_proto_init() }
++func file_app_proxyman_speedcap_config_proto_init() {
++	if File_app_proxyman_speedcap_config_proto != nil {
++		return
++	}
++	type x struct{}
++	out := protoimpl.TypeBuilder{
++		File: protoimpl.DescBuilder{
++			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
++			RawDescriptor: unsafe.Slice(unsafe.StringData(file_app_proxyman_speedcap_config_proto_rawDesc), len(file_app_proxyman_speedcap_config_proto_rawDesc)),
++			NumEnums:      0,
++			NumMessages:   2,
++			NumExtensions: 0,
++			NumServices:   0,
++		},
++		GoTypes:           file_app_proxyman_speedcap_config_proto_goTypes,
++		DependencyIndexes: file_app_proxyman_speedcap_config_proto_depIdxs,
++		MessageInfos:      file_app_proxyman_speedcap_config_proto_msgTypes,
++	}.Build()
++	File_app_proxyman_speedcap_config_proto = out.File
++	file_app_proxyman_speedcap_config_proto_goTypes = nil
++	file_app_proxyman_speedcap_config_proto_depIdxs = nil
++}
+diff --git a/app/proxyman/speedcap/config.proto b/app/proxyman/speedcap/config.proto
+new file mode 100644
+index 0000000..99396a1
+--- /dev/null
++++ b/app/proxyman/speedcap/config.proto
+@@ -0,0 +1,20 @@
++syntax = "proto3";
++
++package xray.app.proxyman.speedcap;
++option csharp_namespace = "Xray.App.Proxyman.Speedcap";
++option go_package = "github.com/xtls/xray-core/app/proxyman/speedcap";
++option java_package = "com.xray.app.proxyman.speedcap";
++option java_multiple_files = true;
++
++message SpeedEntry {
++  string email = 1;
++  uint64 down_bps = 2;
++  uint64 up_bps = 3;
++  uint64 revision = 4;
++}
++
++message SetUserSpeedsOperation {
++  repeated SpeedEntry entries = 1;
++  bool replace_all = 2;
++  uint64 snapshot_revision = 3;
++}
+diff --git a/app/proxyman/speedcap/limiter_test.go b/app/proxyman/speedcap/limiter_test.go
+new file mode 100644
+index 0000000..8cc3669
+--- /dev/null
++++ b/app/proxyman/speedcap/limiter_test.go
+@@ -0,0 +1,339 @@
++package speedcap
++
++import (
++	"context"
++	"math"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/buf"
++)
++
++type countingSink struct {
++	bytes atomic.Int64
++}
++
++func (s *countingSink) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	s.bytes.Add(int64(mb.Len()))
++	buf.ReleaseMulti(mb)
++	return nil
++}
++
++type discardSink struct{}
++
++func (discardSink) WriteMultiBuffer(buf.MultiBuffer) error { return nil }
++
++func chunk(size int32) buf.MultiBuffer {
++	b := buf.New()
++	b.Extend(size)
++	return buf.MultiBuffer{b}
++}
++
++func chunks(count int) buf.MultiBuffer {
++	mb := make(buf.MultiBuffer, 0, count)
++	for range count {
++		mb = append(mb, chunk(buf.Size)...)
++	}
++	return mb
++}
++
++type load struct {
++	cancel context.CancelFunc
++	done   sync.WaitGroup
++	sink   *countingSink
++}
++
++func startWriters(r *Registry, email string, writers int) (*load, []*Writer) {
++	ctx, cancel := context.WithCancel(context.Background())
++	l := &load{cancel: cancel, sink: &countingSink{}}
++	all := make([]*Writer, 0, writers)
++	for range writers {
++		w := r.NewWriter(ctx, email, Downlink, l.sink)
++		all = append(all, w)
++		l.done.Add(1)
++		go func() {
++			defer l.done.Done()
++			for ctx.Err() == nil {
++				_ = w.WriteMultiBuffer(chunk(buf.Size))
++			}
++		}()
++	}
++	return l, all
++}
++
++func (l *load) stop() {
++	l.cancel()
++	l.done.Wait()
++}
++
++func (l *load) mbps(window time.Duration) float64 {
++	before := l.sink.bytes.Load()
++	time.Sleep(window)
++	return float64(l.sink.bytes.Load()-before) * 8 / window.Seconds() / 1e6
++}
++
++func requireWithin(t *testing.T, label string, got, want, tolerance float64) {
++	t.Helper()
++	if math.Abs(got-want) > want*tolerance {
++		t.Fatalf("%s carried %.2f Mbit/s, want %.2f +-%.0f%%", label, got, want, tolerance*100)
++	}
++	t.Logf("%s carried %.2f Mbit/s (cap %.2f)", label, got, want)
++}
++
++func TestCapHoldsForEightWritersOverThirtySeconds(t *testing.T) {
++	if testing.Short() {
++		t.Skip("30 second measurement")
++	}
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 10_000_000, 0, 1)}, false, 0)
++
++	capped, _ := startWriters(r, "alice", 8)
++	defer capped.stop()
++	free, _ := startWriters(r, "bob", 1)
++	defer free.stop()
++
++	start := time.Now()
++	freeBefore := free.sink.bytes.Load()
++	time.Sleep(30 * time.Second)
++	elapsed := time.Since(start).Seconds()
++	cappedMbps := float64(capped.sink.bytes.Load()) * 8 / elapsed / 1e6
++	freeMbps := float64(free.sink.bytes.Load()-freeBefore) * 8 / elapsed / 1e6
++
++	requireWithin(t, "alice over 30 s with 8 writers", cappedMbps, 10, 0.10)
++	if freeMbps < 200 {
++		t.Fatalf("uncapped bob carried only %.2f Mbit/s next to the capped user", freeMbps)
++	}
++	t.Logf("uncapped bob carried %.0f Mbit/s", freeMbps)
++}
++
++func TestLiveWritersFollowCapChangesWithoutReconnecting(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 10_000_000, 0, 1)}, false, 0)
++	l, writers := startWriters(r, "alice", 8)
++	defer l.stop()
++
++	time.Sleep(1500 * time.Millisecond)
++	requireWithin(t, "alice at 10 Mbit/s", l.mbps(5*time.Second), 10, 0.10)
++
++	r.Apply([]Entry{entry("alice", 20_000_000, 0, 2)}, false, 0)
++	time.Sleep(1500 * time.Millisecond)
++	requireWithin(t, "alice raised to 20 Mbit/s", l.mbps(5*time.Second), 20, 0.10)
++
++	r.Apply([]Entry{entry("alice", 5_000_000, 0, 3)}, false, 0)
++	time.Sleep(1500 * time.Millisecond)
++	requireWithin(t, "alice lowered to 5 Mbit/s", l.mbps(5*time.Second), 5, 0.10)
++
++	r.Apply([]Entry{entry("alice", 0, 0, 4)}, false, 0)
++	time.Sleep(500 * time.Millisecond)
++	if got := l.mbps(2 * time.Second); got < 200 {
++		t.Fatalf("alice carried only %.2f Mbit/s after the cap was removed", got)
++	}
++	for _, w := range writers {
++		if w.state.Load() == nil {
++			t.Fatal("a live writer never resolved its cap")
++		}
++	}
++}
++
++func TestLoweredCapDoesNotLeakTheOldBurst(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 400_000_000, 0, 1)}, false, 0)
++	sink := &countingSink{}
++	w := r.NewWriter(context.Background(), "alice", Downlink, sink)
++	_ = w.WriteMultiBuffer(chunk(1))
++
++	r.Apply([]Entry{entry("alice", 1_000_000, 0, 2)}, false, 0)
++	ctx, cancel := context.WithCancel(context.Background())
++	var done sync.WaitGroup
++	done.Add(1)
++	go func() {
++		defer done.Done()
++		for ctx.Err() == nil {
++			_ = w.WriteMultiBuffer(chunk(buf.Size))
++		}
++	}()
++	time.Sleep(3 * time.Second)
++	cancel()
++	done.Wait()
++
++	limit := int64(1_000_000/8*(3+1)) + int64(2*buf.Size)
++	if got := sink.bytes.Load(); got > limit {
++		t.Fatalf("after lowering the cap to 1 Mbit/s the writer pushed %d bytes in 3 s, more than %d", got, limit)
++	}
++}
++
++func TestRemovingTheCapWakesSleepingWriters(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 80_000, 0, 1)}, false, 0)
++	w := r.NewWriter(context.Background(), "alice", Downlink, discardSink{})
++	_ = w.WriteMultiBuffer(chunks(2))
++
++	returned := make(chan time.Duration, 1)
++	go func() {
++		start := time.Now()
++		_ = w.WriteMultiBuffer(chunks(8))
++		_ = w.WriteMultiBuffer(chunks(8))
++		returned <- time.Since(start)
++	}()
++	time.Sleep(300 * time.Millisecond)
++	r.Apply([]Entry{entry("alice", 0, 0, 2)}, false, 0)
++
++	select {
++	case took := <-returned:
++		if took > 2*time.Second {
++			t.Fatalf("writers slept %s after the cap was removed", took)
++		}
++	case <-time.After(3 * time.Second):
++		t.Fatal("a writer kept sleeping after the cap was removed")
++	}
++}
++
++func TestCancelledConnectionStopsWaiting(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 80_000, 0, 1)}, false, 0)
++	ctx, cancel := context.WithCancel(context.Background())
++	w := r.NewWriter(ctx, "alice", Downlink, discardSink{})
++	_ = w.WriteMultiBuffer(chunks(2))
++
++	returned := make(chan struct{})
++	go func() {
++		_ = w.WriteMultiBuffer(chunks(8))
++		close(returned)
++	}()
++	time.Sleep(200 * time.Millisecond)
++	cancel()
++	select {
++	case <-returned:
++	case <-time.After(2 * time.Second):
++		t.Fatal("a writer of a closed connection kept waiting for tokens")
++	}
++}
++
++func TestUplinkReaderIsCappedOnlyWhenAnUploadCapExists(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 10_000_000, 0, 1)}, false, 0)
++	reader := r.NewReader(context.Background(), "alice", readerFunc(func() (buf.MultiBuffer, error) {
++		return chunk(buf.Size), nil
++	}))
++	start := time.Now()
++	var total int64
++	for time.Since(start) < 500*time.Millisecond {
++		mb, _ := reader.ReadMultiBuffer()
++		total += int64(mb.Len())
++		buf.ReleaseMulti(mb)
++	}
++	if mbps := float64(total) * 8 / time.Since(start).Seconds() / 1e6; mbps < 200 {
++		t.Fatalf("upload ran at %.2f Mbit/s although only the download is capped", mbps)
++	}
++
++	r.Apply([]Entry{entry("alice", 10_000_000, 4_000_000, 2)}, false, 0)
++	warm := time.Now()
++	for time.Since(warm) < 1500*time.Millisecond {
++		mb, _ := reader.ReadMultiBuffer()
++		buf.ReleaseMulti(mb)
++	}
++	total = 0
++	start = time.Now()
++	for time.Since(start) < 3*time.Second {
++		mb, _ := reader.ReadMultiBuffer()
++		total += int64(mb.Len())
++		buf.ReleaseMulti(mb)
++	}
++	requireWithin(t, "alice upload at 4 Mbit/s", float64(total)*8/time.Since(start).Seconds()/1e6, 4, 0.10)
++}
++
++type readerFunc func() (buf.MultiBuffer, error)
++
++func (f readerFunc) ReadMultiBuffer() (buf.MultiBuffer, error) { return f() }
++
++func TestIdleBucketIsReapedAndTheCapKept(t *testing.T) {
++	r := NewRegistry()
++	now := time.Unix(1_800_000_000, 0)
++	r.now = func() time.Time { return now }
++	r.Apply([]Entry{entry("alice", 10_000_000, 2_000_000, 1)}, false, 0)
++
++	if got := r.Buckets(); got != 0 {
++		t.Fatalf("%d buckets exist before any traffic", got)
++	}
++	down := r.NewWriter(context.Background(), "alice", Downlink, discardSink{})
++	_ = down.WriteMultiBuffer(chunk(1000))
++	if got := r.Buckets(); got != 1 {
++		t.Fatalf("%d buckets after the first capped download write, want 1", got)
++	}
++
++	now = now.Add(DefaultIdle - time.Second)
++	if reaped := r.Reap(); reaped != 0 {
++		t.Fatalf("a bucket idle for less than %s was reaped", DefaultIdle)
++	}
++	now = now.Add(time.Second)
++	if reaped := r.Reap(); reaped != 1 {
++		t.Fatalf("reaped %d buckets after %s idle, want 1", reaped, DefaultIdle)
++	}
++	if got := r.Buckets(); got != 0 {
++		t.Fatalf("%d buckets remain after the reap", got)
++	}
++	requireCaps(t, r, "alice", 10_000_000, 2_000_000)
++
++	_ = down.WriteMultiBuffer(chunk(1000))
++	if got := r.Buckets(); got != 1 {
++		t.Fatalf("the bucket was not recreated on the next write, %d exist", got)
++	}
++}
++
++func TestUncappedWritesTakeNoBucketNoLockAndNoAllocation(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 10_000_000, 0, 1)}, false, 0)
++	w := r.NewWriter(context.Background(), "bob", Downlink, discardSink{})
++	mb := chunk(buf.Size)
++	_ = w.WriteMultiBuffer(mb)
++
++	r.mu.Lock()
++	finished := make(chan struct{})
++	go func() {
++		for range 1000 {
++			_ = w.WriteMultiBuffer(mb)
++		}
++		close(finished)
++	}()
++	select {
++	case <-finished:
++	case <-time.After(2 * time.Second):
++		r.mu.Unlock()
++		t.Fatal("uncapped writes waited for the registry lock")
++	}
++	r.mu.Unlock()
++
++	if allocs := testing.AllocsPerRun(1000, func() { _ = w.WriteMultiBuffer(mb) }); allocs != 0 {
++		t.Fatalf("an uncapped write allocated %.1f times", allocs)
++	}
++	if got := r.Buckets(); got != 0 {
++		t.Fatalf("uncapped traffic created %d buckets", got)
++	}
++	if r.lookup("bob") != nil {
++		t.Fatal("uncapped traffic created limiter state for bob")
++	}
++}
++
++func BenchmarkUncappedWrite(b *testing.B) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 10_000_000, 0, 1)}, false, 0)
++	w := r.NewWriter(context.Background(), "bob", Downlink, discardSink{})
++	mb := chunk(buf.Size)
++	b.ReportAllocs()
++	b.ResetTimer()
++	for range b.N {
++		_ = w.WriteMultiBuffer(mb)
++	}
++}
++
++func BenchmarkUnwrappedWrite(b *testing.B) {
++	var w buf.Writer = discardSink{}
++	mb := chunk(buf.Size)
++	b.ReportAllocs()
++	b.ResetTimer()
++	for range b.N {
++		_ = w.WriteMultiBuffer(mb)
++	}
++}
+diff --git a/app/proxyman/speedcap/link.go b/app/proxyman/speedcap/link.go
+new file mode 100644
+index 0000000..fe438fc
+--- /dev/null
++++ b/app/proxyman/speedcap/link.go
+@@ -0,0 +1,102 @@
++package speedcap
++
++import (
++	"context"
++	"sync/atomic"
++
++	"github.com/xtls/xray-core/common"
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/protocol"
++)
++
++type resolution struct {
++	generation uint64
++	user       *user
++}
++
++type limiter struct {
++	ctx      context.Context
++	registry *Registry
++	key      string
++	dir      Direction
++	state    atomic.Pointer[resolution]
++}
++
++func (l *limiter) slot() *slot {
++	generation := l.registry.generation.Load()
++	state := l.state.Load()
++	if state == nil || state.generation != generation {
++		state = &resolution{generation: generation, user: l.registry.lookup(l.key)}
++		l.state.Store(state)
++	}
++	if state.user == nil {
++		return nil
++	}
++	return &state.user.slots[l.dir]
++}
++
++func (l *limiter) take(n int32) {
++	if s := l.slot(); s != nil {
++		s.take(l.ctx, int64(n), l.registry)
++	}
++}
++
++func (l *limiter) init(r *Registry, ctx context.Context, email string, dir Direction) {
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	l.ctx, l.registry, l.key, l.dir = ctx, r, Normalize(email), dir
++}
++
++type Writer struct {
++	limiter
++	next buf.Writer
++}
++
++func (r *Registry) NewWriter(ctx context.Context, email string, dir Direction, next buf.Writer) *Writer {
++	w := &Writer{next: next}
++	w.init(r, ctx, email, dir)
++	return w
++}
++
++func NewWriter(ctx context.Context, email string, dir Direction, next buf.Writer) *Writer {
++	return Default().NewWriter(ctx, email, dir, next)
++}
++
++func (w *Writer) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	w.take(mb.Len())
++	return w.next.WriteMultiBuffer(mb)
++}
++
++func (w *Writer) Close() error {
++	return common.Close(w.next)
++}
++
++func (w *Writer) Interrupt() {
++	common.Interrupt(w.next)
++}
++
++type Reader struct {
++	limiter
++	next buf.Reader
++}
++
++func (r *Registry) NewReader(ctx context.Context, email string, next buf.Reader) *Reader {
++	reader := &Reader{next: next}
++	reader.init(r, ctx, email, Uplink)
++	return reader
++}
++
++func NewReader(ctx context.Context, email string, next buf.Reader) *Reader {
++	return Default().NewReader(ctx, email, next)
++}
++
++func (r *Reader) ReadMultiBuffer() (buf.MultiBuffer, error) {
++	mb, err := r.next.ReadMultiBuffer()
++	r.take(mb.Len())
++	return mb, err
++}
++
++func CappedUser(user *protocol.MemoryUser) bool {
++	return user != nil && user.Email != "" && Default().Capped(user.Email)
++}
+diff --git a/app/proxyman/speedcap/operation.go b/app/proxyman/speedcap/operation.go
+new file mode 100644
+index 0000000..b77e63e
+--- /dev/null
++++ b/app/proxyman/speedcap/operation.go
+@@ -0,0 +1,34 @@
++package speedcap
++
++import (
++	"context"
++
++	"github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/features/inbound"
++)
++
++func (op *SetUserSpeedsOperation) SpeedEntries() []Entry {
++	entries := make([]Entry, 0, len(op.GetEntries()))
++	for _, entry := range op.GetEntries() {
++		entries = append(entries, Entry{
++			Email:    entry.GetEmail(),
++			Down:     entry.GetDownBps(),
++			Up:       entry.GetUpBps(),
++			Revision: entry.GetRevision(),
++		})
++	}
++	return entries
++}
++
++func (op *SetUserSpeedsOperation) ApplyTo(registry *Registry) Result {
++	return registry.Apply(op.SpeedEntries(), op.GetReplaceAll(), op.GetSnapshotRevision())
++}
++
++func (op *SetUserSpeedsOperation) ApplyInbound(ctx context.Context, _ inbound.Handler) error {
++	result := op.ApplyTo(Default())
++	for _, invalid := range result.Invalid {
++		errors.LogWarning(ctx, "speed cap entry for ", invalid.Email, " skipped: ", invalid.Reason)
++	}
++	errors.LogInfo(ctx, "speed caps: ", result.Applied, " applied, ", result.Removed, " removed, ", result.Ignored, " already current")
++	return nil
++}
+diff --git a/app/proxyman/speedcap/operation_test.go b/app/proxyman/speedcap/operation_test.go
+new file mode 100644
+index 0000000..d0a906d
+--- /dev/null
++++ b/app/proxyman/speedcap/operation_test.go
+@@ -0,0 +1,58 @@
++package speedcap
++
++import (
++	"context"
++	"encoding/hex"
++	"testing"
++
++	"google.golang.org/protobuf/proto"
++
++	"github.com/xtls/xray-core/common/serial"
++)
++
++const nodeSpeedCapVector = "0a0b0a0231321080ade20420070a170a0231331080dac40918c096b1022081a0958bf8848a030a060a023134200910011889a0958bf8848a03"
++
++func TestTheNodeEncodingDecodesIntoTheOperation(t *testing.T) {
++	raw, err := hex.DecodeString(nodeSpeedCapVector)
++	if err != nil {
++		t.Fatal(err)
++	}
++	instance, err := (&serial.TypedMessage{Type: "xray.app.proxyman.speedcap.SetUserSpeedsOperation", Value: raw}).GetInstance()
++	if err != nil {
++		t.Fatalf("the operation type is not registered: %v", err)
++	}
++	op, ok := instance.(*SetUserSpeedsOperation)
++	if !ok {
++		t.Fatalf("decoded %T", instance)
++	}
++	want := &SetUserSpeedsOperation{ReplaceAll: true, SnapshotRevision: 1_733_000_000_000_009, Entries: []*SpeedEntry{
++		{Email: "12", DownBps: 10_000_000, Revision: 7},
++		{Email: "13", DownBps: 20_000_000, UpBps: 5_000_000, Revision: 1_733_000_000_000_001},
++		{Email: "14", Revision: 9},
++	}}
++	if !proto.Equal(op, want) {
++		t.Fatalf("decoded %v, want %v", op, want)
++	}
++
++	r := NewRegistry()
++	result := op.ApplyTo(r)
++	if result.Applied != 3 || len(result.Invalid) != 0 {
++		t.Fatalf("unexpected result %+v", result)
++	}
++	requireCaps(t, r, "12", 10_000_000, 0)
++	requireCaps(t, r, "13", 20_000_000, 5_000_000)
++	requireCaps(t, r, "14", 0, 0)
++}
++
++func TestOperationAppliesToTheProcessRegistry(t *testing.T) {
++	op := &SetUserSpeedsOperation{Entries: []*SpeedEntry{{Email: "operation-test@node", DownBps: 3_000_000, Revision: 1}}}
++	if err := op.ApplyInbound(context.Background(), nil); err != nil {
++		t.Fatal(err)
++	}
++	if down, _ := Default().Limit("operation-test@node"); down != 3_000_000 {
++		t.Fatalf("the process registry holds %d", down)
++	}
++	if CappedUser(nil) {
++		t.Fatal("a missing user reads as capped")
++	}
++}
+diff --git a/app/proxyman/speedcap/registry.go b/app/proxyman/speedcap/registry.go
+new file mode 100644
+index 0000000..43f7d1b
+--- /dev/null
++++ b/app/proxyman/speedcap/registry.go
+@@ -0,0 +1,383 @@
++package speedcap
++
++import (
++	"context"
++	"encoding/json"
++	"os"
++	"sort"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/xtls/xray-core/common/errors"
++)
++
++const (
++	FileEnv      = "XRAY_SPEED_CAP_FILE"
++	DefaultIdle  = 10 * time.Minute
++	reapInterval = time.Minute
++)
++
++type Direction int
++
++const (
++	Downlink Direction = iota
++	Uplink
++)
++
++type Entry struct {
++	Email    string `json:"email"`
++	Down     uint64 `json:"down_bps"`
++	Up       uint64 `json:"up_bps"`
++	Revision uint64 `json:"revision"`
++}
++
++type State struct {
++	Floor   uint64  `json:"floor"`
++	Entries []Entry `json:"entries"`
++}
++
++type Invalid struct {
++	Email  string
++	Reason string
++}
++
++type Result struct {
++	Applied int
++	Removed int
++	Ignored int
++	Invalid []Invalid
++}
++
++type record struct {
++	down     uint64
++	up       uint64
++	revision uint64
++}
++
++type slot struct {
++	bps    atomic.Uint64
++	bucket atomic.Pointer[bucket]
++}
++
++type user struct {
++	slots [2]slot
++}
++
++type table = map[string]*user
++
++type Registry struct {
++	mu         sync.Mutex
++	records    map[string]record
++	floor      uint64
++	users      atomic.Pointer[table]
++	generation atomic.Uint64
++	idle       time.Duration
++	now        func() time.Time
++}
++
++func NewRegistry() *Registry {
++	r := &Registry{records: make(map[string]record), idle: DefaultIdle, now: time.Now}
++	empty := make(table)
++	r.users.Store(&empty)
++	return r
++}
++
++func Normalize(email string) string {
++	return strings.ToLower(email)
++}
++
++func invalidReason(entry Entry) string {
++	switch {
++	case entry.Email == "":
++		return "email must not be empty"
++	case entry.Revision == 0:
++		return "revision must be positive"
++	}
++	return ""
++}
++
++func (r *Registry) Apply(entries []Entry, replaceAll bool, snapshot uint64) Result {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++
++	var result Result
++	if replaceAll && snapshot < r.floor {
++		result.Ignored = len(entries)
++		return result
++	}
++
++	now := r.now()
++	current := *r.users.Load()
++	var next table
++	var listed map[string]struct{}
++	if replaceAll {
++		listed = make(map[string]struct{}, len(entries))
++	}
++	for _, entry := range entries {
++		key := Normalize(entry.Email)
++		if listed != nil && key != "" {
++			listed[key] = struct{}{}
++		}
++		if reason := invalidReason(entry); reason != "" {
++			result.Invalid = append(result.Invalid, Invalid{Email: entry.Email, Reason: reason})
++			continue
++		}
++		stored, known := r.records[key]
++		if !accepts(stored.revision, entry.Revision, r.floor, replaceAll, snapshot) {
++			result.Ignored++
++			continue
++		}
++		revision := entry.Revision
++		if replaceAll {
++			revision = max(revision, snapshot)
++		}
++		updated := record{down: entry.Down, up: entry.Up, revision: revision}
++		if known && stored == updated {
++			result.Ignored++
++			continue
++		}
++		r.records[key] = updated
++		next = r.setLocked(current, next, key, entry.Down, entry.Up, now)
++		result.Applied++
++	}
++
++	if replaceAll {
++		for key, rec := range r.records {
++			if _, ok := listed[key]; ok || rec.revision > snapshot {
++				continue
++			}
++			delete(r.records, key)
++			if rec.down != 0 || rec.up != 0 {
++				next = r.setLocked(current, next, key, 0, 0, now)
++				result.Removed++
++			}
++		}
++		r.floor = snapshot
++		for key, rec := range r.records {
++			if rec.down == 0 && rec.up == 0 && rec.revision <= snapshot {
++				delete(r.records, key)
++			}
++		}
++	}
++
++	if next != nil {
++		r.users.Store(&next)
++	}
++	if result.Applied > 0 || result.Removed > 0 {
++		r.generation.Add(1)
++	}
++	return result
++}
++
++func accepts(stored, revision, floor uint64, replaceAll bool, snapshot uint64) bool {
++	if replaceAll {
++		return stored <= snapshot || revision > stored
++	}
++	return revision > max(stored, floor)
++}
++
++func (r *Registry) setLocked(current, next table, key string, down, up uint64, now time.Time) table {
++	view := current
++	if next != nil {
++		view = next
++	}
++	u := view[key]
++	if down == 0 && up == 0 {
++		if u == nil {
++			return next
++		}
++		u.slots[Downlink].set(0, now)
++		u.slots[Uplink].set(0, now)
++		next = copyTable(current, next)
++		delete(next, key)
++		return next
++	}
++	if u == nil {
++		u = &user{}
++		u.slots[Downlink].bps.Store(down)
++		u.slots[Uplink].bps.Store(up)
++		next = copyTable(current, next)
++		next[key] = u
++		return next
++	}
++	u.slots[Downlink].set(down, now)
++	u.slots[Uplink].set(up, now)
++	return next
++}
++
++func copyTable(current, next table) table {
++	if next != nil {
++		return next
++	}
++	next = make(table, len(current)+1)
++	for key, u := range current {
++		next[key] = u
++	}
++	return next
++}
++
++func (s *slot) set(bps uint64, now time.Time) {
++	if s.bps.Swap(bps) == bps {
++		return
++	}
++	b := s.bucket.Load()
++	if b == nil {
++		return
++	}
++	if bps == 0 {
++		s.bucket.Store(nil)
++	}
++	b.setRate(bps, now)
++}
++
++func (r *Registry) lookup(key string) *user {
++	return (*r.users.Load())[key]
++}
++
++func (r *Registry) ensure(s *slot) *bucket {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if b := s.bucket.Load(); b != nil {
++		return b
++	}
++	bps := s.bps.Load()
++	if bps == 0 {
++		return nil
++	}
++	b := newBucket(bps, r.now())
++	s.bucket.Store(b)
++	return b
++}
++
++func (s *slot) take(ctx context.Context, n int64, r *Registry) {
++	if n <= 0 || s.bps.Load() == 0 {
++		return
++	}
++	b := s.bucket.Load()
++	if b == nil {
++		if b = r.ensure(s); b == nil {
++			return
++		}
++	}
++	b.wait(ctx, n, r.now)
++}
++
++func (r *Registry) Limit(email string) (down, up uint64) {
++	u := r.lookup(Normalize(email))
++	if u == nil {
++		return 0, 0
++	}
++	return u.slots[Downlink].bps.Load(), u.slots[Uplink].bps.Load()
++}
++
++func (r *Registry) Capped(email string) bool {
++	down, up := r.Limit(email)
++	return down > 0 || up > 0
++}
++
++func (r *Registry) Generation() uint64 {
++	return r.generation.Load()
++}
++
++func (r *Registry) HighWater() uint64 {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	high := r.floor
++	for _, rec := range r.records {
++		high = max(high, rec.revision)
++	}
++	return high
++}
++
++func (r *Registry) Buckets() int {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	count := 0
++	for _, u := range *r.users.Load() {
++		for i := range u.slots {
++			if u.slots[i].bucket.Load() != nil {
++				count++
++			}
++		}
++	}
++	return count
++}
++
++func (r *Registry) Reap() int {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	now := r.now()
++	reaped := 0
++	for _, u := range *r.users.Load() {
++		for i := range u.slots {
++			s := &u.slots[i]
++			if b := s.bucket.Load(); b != nil && b.idleFor(now) >= r.idle {
++				s.bucket.Store(nil)
++				reaped++
++			}
++		}
++	}
++	return reaped
++}
++
++func (r *Registry) Snapshot() State {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	state := State{Floor: r.floor, Entries: make([]Entry, 0, len(r.records))}
++	for key, rec := range r.records {
++		state.Entries = append(state.Entries, Entry{Email: key, Down: rec.down, Up: rec.up, Revision: rec.revision})
++	}
++	sort.Slice(state.Entries, func(i, j int) bool { return state.Entries[i].Email < state.Entries[j].Email })
++	return state
++}
++
++func (r *Registry) Restore(state State) Result {
++	return r.Apply(state.Entries, true, state.Floor)
++}
++
++func (r *Registry) LoadFile(path string) error {
++	raw, err := os.ReadFile(path)
++	if os.IsNotExist(err) {
++		return nil
++	}
++	if err != nil {
++		return err
++	}
++	var state State
++	if err := json.Unmarshal(raw, &state); err != nil {
++		return err
++	}
++	result := r.Restore(state)
++	if len(result.Invalid) > 0 {
++		return errors.New(len(result.Invalid), " invalid entries were skipped")
++	}
++	return nil
++}
++
++func (r *Registry) reapLoop(interval time.Duration) {
++	ticker := time.NewTicker(interval)
++	defer ticker.Stop()
++	for range ticker.C {
++		r.Reap()
++	}
++}
++
++var (
++	defaultOnce     sync.Once
++	defaultRegistry *Registry
++)
++
++func Default() *Registry {
++	defaultOnce.Do(func() {
++		defaultRegistry = NewRegistry()
++		if path := os.Getenv(FileEnv); path != "" {
++			if err := defaultRegistry.LoadFile(path); err != nil {
++				errors.LogError(context.Background(), "speed caps in ", path, " were not loaded: ", err)
++			}
++		}
++		go defaultRegistry.reapLoop(reapInterval)
++	})
++	return defaultRegistry
++}
+diff --git a/app/proxyman/speedcap/registry_test.go b/app/proxyman/speedcap/registry_test.go
+new file mode 100644
+index 0000000..9226a16
+--- /dev/null
++++ b/app/proxyman/speedcap/registry_test.go
+@@ -0,0 +1,258 @@
++package speedcap
++
++import (
++	"os"
++	"path/filepath"
++	"reflect"
++	"testing"
++)
++
++func capsOf(r *Registry, email string) (uint64, uint64) {
++	return r.Limit(email)
++}
++
++func entry(email string, down, up, revision uint64) Entry {
++	return Entry{Email: email, Down: down, Up: up, Revision: revision}
++}
++
++func requireCaps(t *testing.T, r *Registry, email string, down, up uint64) {
++	t.Helper()
++	gotDown, gotUp := capsOf(r, email)
++	if gotDown != down || gotUp != up {
++		t.Fatalf("%s is capped at down=%d up=%d, want down=%d up=%d", email, gotDown, gotUp, down, up)
++	}
++}
++
++func TestScopedDiffTouchesOnlyListedEmails(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 10_000_000, 0, 1), entry("bob", 20_000_000, 5_000_000, 2)}, false, 0)
++	bobBefore := r.lookup("bob")
++
++	result := r.Apply([]Entry{entry("alice", 15_000_000, 0, 3)}, false, 0)
++	if result.Applied != 1 || result.Ignored != 0 || len(result.Invalid) != 0 {
++		t.Fatalf("unexpected result %+v", result)
++	}
++	requireCaps(t, r, "alice", 15_000_000, 0)
++	requireCaps(t, r, "bob", 20_000_000, 5_000_000)
++	if r.lookup("bob") != bobBefore {
++		t.Fatal("a diff for alice replaced bob's limiter state")
++	}
++}
++
++func TestZeroCapsRemoveTheCapAndKeepATombstone(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("alice", 10_000_000, 0, 4)}, false, 0)
++	r.Apply([]Entry{entry("alice", 0, 0, 5)}, false, 0)
++	requireCaps(t, r, "alice", 0, 0)
++	if r.lookup("alice") != nil {
++		t.Fatal("an uncapped email still holds limiter state")
++	}
++
++	result := r.Apply([]Entry{entry("alice", 10_000_000, 0, 4)}, false, 0)
++	if result.Ignored != 1 || result.Applied != 0 {
++		t.Fatalf("a stale diff below the tombstone was not ignored: %+v", result)
++	}
++	requireCaps(t, r, "alice", 0, 0)
++}
++
++func TestDelayedSnapshotDoesNotOverwriteANewerDiff(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("x", 10_000_000, 0, 7)}, true, 7)
++	r.Apply([]Entry{entry("x", 20_000_000, 0, 8)}, false, 0)
++
++	result := r.Apply([]Entry{entry("x", 10_000_000, 0, 7)}, true, 7)
++	if result.Applied != 0 || result.Removed != 0 {
++		t.Fatalf("the delayed snapshot changed state: %+v", result)
++	}
++	requireCaps(t, r, "x", 20_000_000, 0)
++
++	result = r.Apply([]Entry{entry("x", 5_000_000, 0, 6)}, false, 0)
++	if result.Ignored != 1 {
++		t.Fatalf("a diff at or below the snapshot was not ignored: %+v", result)
++	}
++	requireCaps(t, r, "x", 20_000_000, 0)
++}
++
++func TestDelayedSnapshotKeepsAnUnlistedNewerEmail(t *testing.T) {
++	r := NewRegistry()
++	r.Apply(nil, true, 7)
++	r.Apply([]Entry{entry("x", 20_000_000, 0, 8)}, false, 0)
++	r.Apply(nil, true, 7)
++	requireCaps(t, r, "x", 20_000_000, 0)
++}
++
++func TestDelayedDiffAfterASnapshotThatDroppedTheEmailIsIgnored(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("x", 10_000_000, 0, 3)}, false, 0)
++	result := r.Apply(nil, true, 9)
++	if result.Removed != 1 {
++		t.Fatalf("the snapshot did not remove the unlisted email: %+v", result)
++	}
++	requireCaps(t, r, "x", 0, 0)
++
++	result = r.Apply([]Entry{entry("x", 30_000_000, 0, 9)}, false, 0)
++	if result.Ignored != 1 {
++		t.Fatalf("a diff at the snapshot revision was applied: %+v", result)
++	}
++	requireCaps(t, r, "x", 0, 0)
++}
++
++func TestSnapshotBelowTheFloorIsIgnored(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("x", 10_000_000, 0, 4)}, true, 12)
++	result := r.Apply([]Entry{entry("y", 10_000_000, 0, 5)}, true, 11)
++	if result.Applied != 0 || result.Removed != 0 || result.Ignored != 1 {
++		t.Fatalf("a snapshot below the floor changed state: %+v", result)
++	}
++	requireCaps(t, r, "x", 10_000_000, 0)
++	requireCaps(t, r, "y", 0, 0)
++	if got := r.Snapshot().Floor; got != 12 {
++		t.Fatalf("floor moved to %d", got)
++	}
++}
++
++func TestSnapshotAtRevisionZeroIsAccepted(t *testing.T) {
++	r := NewRegistry()
++	result := r.Apply([]Entry{entry("x", 10_000_000, 0, 1)}, true, 0)
++	if result.Applied != 1 {
++		t.Fatalf("a snapshot at revision 0 listing a revision 1 entry was not applied: %+v", result)
++	}
++	requireCaps(t, r, "x", 10_000_000, 0)
++
++	empty := NewRegistry()
++	result = empty.Apply(nil, true, 0)
++	if result.Applied != 0 || result.Removed != 0 || result.Ignored != 0 || len(result.Invalid) != 0 {
++		t.Fatalf("an empty snapshot at revision 0 was not a quiet no-op: %+v", result)
++	}
++}
++
++func TestSnapshotDiscardsTombstonesAtOrBelowIt(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("a", 10_000_000, 0, 2), entry("a", 0, 0, 3), entry("b", 0, 0, 9)}, false, 0)
++	r.Apply(nil, true, 5)
++	state := r.Snapshot()
++	want := State{Floor: 5, Entries: []Entry{entry("b", 0, 0, 9)}}
++	if !reflect.DeepEqual(state, want) {
++		t.Fatalf("state after the snapshot is %+v, want %+v", state, want)
++	}
++}
++
++func TestInvalidEntriesAreReportedAndTheRestApplied(t *testing.T) {
++	r := NewRegistry()
++	result := r.Apply([]Entry{entry("", 10_000_000, 0, 3), entry("y", 10_000_000, 0, 0), entry("z", 10_000_000, 0, 4)}, false, 0)
++	if result.Applied != 1 || len(result.Invalid) != 2 {
++		t.Fatalf("unexpected result %+v", result)
++	}
++	requireCaps(t, r, "z", 10_000_000, 0)
++	requireCaps(t, r, "y", 0, 0)
++}
++
++func TestDuplicateDiffIsAQuietNoOp(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("x", 10_000_000, 0, 3)}, false, 0)
++	generation := r.Generation()
++	result := r.Apply([]Entry{entry("x", 10_000_000, 0, 3)}, false, 0)
++	if result.Ignored != 1 || result.Applied != 0 || len(result.Invalid) != 0 {
++		t.Fatalf("a duplicate diff was not a quiet no-op: %+v", result)
++	}
++	if r.Generation() != generation {
++		t.Fatal("a no-op bumped the generation")
++	}
++}
++
++func TestEmailsAreMatchedCaseInsensitively(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("Alice@Example", 10_000_000, 0, 1)}, false, 0)
++	requireCaps(t, r, "alice@example", 10_000_000, 0)
++}
++
++func TestStateFileRestoresCapsFloorAndTombstones(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "speedcaps.json")
++	raw := `{"version":1,"floor":4,"high":9,"entries":[{"email":"a","down_bps":10000000,"up_bps":2000000,"revision":6},{"email":"b","down_bps":0,"up_bps":0,"revision":9}]}`
++	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
++		t.Fatal(err)
++	}
++
++	r := NewRegistry()
++	if err := r.LoadFile(path); err != nil {
++		t.Fatal(err)
++	}
++	requireCaps(t, r, "a", 10_000_000, 2_000_000)
++	want := State{Floor: 4, Entries: []Entry{entry("a", 10_000_000, 2_000_000, 6), entry("b", 0, 0, 9)}}
++	if got := r.Snapshot(); !reflect.DeepEqual(got, want) {
++		t.Fatalf("restored state %+v, want %+v", got, want)
++	}
++
++	result := r.Apply([]Entry{entry("b", 10_000_000, 0, 8)}, false, 0)
++	if result.Ignored != 1 {
++		t.Fatalf("a diff below the restored tombstone was applied: %+v", result)
++	}
++}
++
++func TestStateFileThatDoesNotExistIsEmpty(t *testing.T) {
++	r := NewRegistry()
++	if err := r.LoadFile(filepath.Join(t.TempDir(), "absent.json")); err != nil {
++		t.Fatal(err)
++	}
++	if len(r.Snapshot().Entries) != 0 {
++		t.Fatal("caps appeared from a missing file")
++	}
++}
++
++func TestCorruptStateFileIsAnError(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "speedcaps.json")
++	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if err := NewRegistry().LoadFile(path); err == nil {
++		t.Fatal("a corrupt cap file loaded without an error")
++	}
++}
++
++func TestSnapshotRestoresStateAfterThePanelCounterWentBack(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("x", 10_000_000, 0, 50), entry("y", 30_000_000, 0, 57)}, true, 40)
++	result := r.Apply([]Entry{entry("x", 99_000_000, 0, 1)}, false, 0)
++	if result.Ignored != 1 {
++		t.Fatalf("a diff below the stored revisions was applied: %+v", result)
++	}
++	if got := r.HighWater(); got != 57 {
++		t.Fatalf("high water %d, want 57", got)
++	}
++
++	result = r.Apply([]Entry{entry("x", 5_000_000, 0, 2), entry("z", 7_000_000, 0, 3)}, true, 57)
++	if result.Applied != 2 || result.Removed != 1 {
++		t.Fatalf("the snapshot at the high water did not rebuild the state: %+v", result)
++	}
++	requireCaps(t, r, "x", 5_000_000, 0)
++	requireCaps(t, r, "z", 7_000_000, 0)
++	requireCaps(t, r, "y", 0, 0)
++	want := State{Floor: 57, Entries: []Entry{entry("x", 5_000_000, 0, 57), entry("z", 7_000_000, 0, 57)}}
++	if got := r.Snapshot(); !reflect.DeepEqual(got, want) {
++		t.Fatalf("state %+v, want %+v", got, want)
++	}
++}
++
++func TestSnapshotWinsOverAnOlderStoredRevisionEvenWithAnOldEntryRevision(t *testing.T) {
++	const base = 1_000
++	r := NewRegistry()
++	r.Apply([]Entry{entry("x", 20_000_000, 0, base+10)}, false, 0)
++	r.Apply([]Entry{entry("x", 10_000_000, 0, base-5)}, true, base+10)
++	requireCaps(t, r, "x", 10_000_000, 0)
++	if got := r.Snapshot().Entries[0].Revision; got != base+10 {
++		t.Fatalf("stored revision %d, want the snapshot revision %d", got, base+10)
++	}
++}
++
++func TestIdenticalSnapshotIsAQuietNoOp(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("x", 10_000_000, 0, 3)}, true, 9)
++	generation := r.Generation()
++	result := r.Apply([]Entry{entry("x", 10_000_000, 0, 3)}, true, 9)
++	if result.Applied != 0 || result.Removed != 0 || result.Ignored != 1 {
++		t.Fatalf("a repeated snapshot changed state: %+v", result)
++	}
++	if r.Generation() != generation {
++		t.Fatal("a repeated snapshot bumped the generation")
++	}
++}
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+index dbd81d6..043fb18 100644
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -17,6 +17,7 @@ import (
+ 
+ 	"github.com/pires/go-proxyproto"
+ 	"github.com/xtls/xray-core/app/dispatcher"
++	"github.com/xtls/xray-core/app/proxyman/speedcap"
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/net"
+@@ -743,7 +744,7 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
+ 	for {
+ 		inbound := session.InboundFromContext(ctx)
+ 		outbounds := session.OutboundsFromContext(ctx)
+-		var splice = inbound.CanSpliceCopy == 1
++		var splice = inbound.CanSpliceCopy == 1 && !speedcap.CappedUser(inbound.User)
+ 		for _, ob := range outbounds {
+ 			if ob.CanSpliceCopy != 1 {
+ 				splice = false
+@@ -757,7 +758,7 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
+ 			if inTimer != nil {
+ 				inTimer.SetTimeout(24 * time.Hour)
+ 			}
+-			w, err := tc.ReadFrom(readerConn)
++			w, capped, err := spliceUntilCapped(tc, readerConn, inbound.User)
+ 			if readCounter != nil {
+ 				readCounter.Add(w) // outbound stats
+ 			}
+@@ -767,6 +768,10 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
+ 			if statWriter != nil {
+ 				statWriter.Counter.Add(w) // user stats
+ 			}
++			if capped {
++				errors.LogDebug(ctx, "CopyRawConn splice stopped for a speed capped user")
++				continue
++			}
+ 			if err != nil && errors.Cause(err) != io.EOF {
+ 				return err
+ 			}
+@@ -791,6 +796,22 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
+ 	}
+ }
+ 
++const spliceChunk = 256 << 10
++
++func spliceUntilCapped(tc *net.TCPConn, readerConn net.Conn, user *protocol.MemoryUser) (int64, bool, error) {
++	var total int64
++	for {
++		w, err := tc.ReadFrom(&io.LimitedReader{R: readerConn, N: spliceChunk})
++		total += w
++		if err != nil || w < spliceChunk {
++			return total, false, err
++		}
++		if speedcap.CappedUser(user) {
++			return total, true, nil
++		}
++	}
++}
++
+ func readV(ctx context.Context, reader buf.Reader, writer buf.Writer, timer signal.ActivityUpdater, readCounter stats.Counter) error {
+ 	errors.LogDebug(ctx, "CopyRawConn (maybe) readv")
+ 	if err := buf.Copy(reader, writer, buf.UpdateActivity(timer), buf.AddToStatCounter(readCounter)); err != nil {
+diff --git a/testing/scenarios/speedcap_test.go b/testing/scenarios/speedcap_test.go
+new file mode 100644
+index 0000000..e215a0c
+--- /dev/null
++++ b/testing/scenarios/speedcap_test.go
+@@ -0,0 +1,715 @@
++package scenarios
++
++import (
++	"bytes"
++	"context"
++	stdtls "crypto/tls"
++	"crypto/x509"
++	"encoding/json"
++	"fmt"
++	"math"
++	gonet "net"
++	"net/netip"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"runtime"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/app/commander"
++	"github.com/xtls/xray-core/app/log"
++	"github.com/xtls/xray-core/app/policy"
++	"github.com/xtls/xray-core/app/proxyman"
++	"github.com/xtls/xray-core/app/proxyman/command"
++	"github.com/xtls/xray-core/app/router"
++	"github.com/xtls/xray-core/app/stats"
++	clog "github.com/xtls/xray-core/common/log"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/protocol"
++	"github.com/xtls/xray-core/common/protocol/tls/cert"
++	"github.com/xtls/xray-core/common/serial"
++	"github.com/xtls/xray-core/common/uuid"
++	core "github.com/xtls/xray-core/core"
++	"github.com/xtls/xray-core/proxy/dokodemo"
++	"github.com/xtls/xray-core/proxy/freedom"
++	"github.com/xtls/xray-core/proxy/vless"
++	vlessinbound "github.com/xtls/xray-core/proxy/vless/inbound"
++	vlessoutbound "github.com/xtls/xray-core/proxy/vless/outbound"
++	"github.com/xtls/xray-core/proxy/vmess"
++	vmessinbound "github.com/xtls/xray-core/proxy/vmess/inbound"
++	vmessoutbound "github.com/xtls/xray-core/proxy/vmess/outbound"
++	"github.com/xtls/xray-core/testing/servers/tcp"
++	"github.com/xtls/xray-core/transport/internet"
++	"github.com/xtls/xray-core/transport/internet/tls"
++	transtcp "github.com/xtls/xray-core/transport/internet/tcp"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/protobuf/encoding/protowire"
++	"google.golang.org/protobuf/proto"
++)
++
++const speedCapOperationType = "xray.app.proxyman.speedcap.SetUserSpeedsOperation"
++
++type speedEntry struct {
++	email    string
++	down     uint64
++	up       uint64
++	revision uint64
++}
++
++func speedCapOperation(replaceAll bool, snapshot uint64, entries ...speedEntry) *serial.TypedMessage {
++	var value []byte
++	for _, e := range entries {
++		var item []byte
++		item = protowire.AppendTag(item, 1, protowire.BytesType)
++		item = protowire.AppendString(item, e.email)
++		if e.down != 0 {
++			item = protowire.AppendTag(item, 2, protowire.VarintType)
++			item = protowire.AppendVarint(item, e.down)
++		}
++		if e.up != 0 {
++			item = protowire.AppendTag(item, 3, protowire.VarintType)
++			item = protowire.AppendVarint(item, e.up)
++		}
++		if e.revision != 0 {
++			item = protowire.AppendTag(item, 4, protowire.VarintType)
++			item = protowire.AppendVarint(item, e.revision)
++		}
++		value = protowire.AppendTag(value, 1, protowire.BytesType)
++		value = protowire.AppendBytes(value, item)
++	}
++	if replaceAll {
++		value = protowire.AppendTag(value, 2, protowire.VarintType)
++		value = protowire.AppendVarint(value, 1)
++	}
++	if snapshot != 0 {
++		value = protowire.AppendTag(value, 3, protowire.VarintType)
++		value = protowire.AppendVarint(value, snapshot)
++	}
++	return &serial.TypedMessage{Type: speedCapOperationType, Value: value}
++}
++
++func setUserSpeeds(t *testing.T, apiPort net.Port, tag string, operation *serial.TypedMessage) {
++	t.Helper()
++	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", apiPort), grpc.WithTransportCredentials(insecure.NewCredentials()))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	defer cancel()
++	if _, err := command.NewHandlerServiceClient(conn).AlterInbound(ctx, &command.AlterInboundRequest{Tag: tag, Operation: operation}); err != nil {
++		t.Fatalf("the core refused SetUserSpeeds: %v", err)
++	}
++}
++
++type streamServer struct {
++	listener net.Listener
++	tls      *stdtls.Config
++	mu       sync.Mutex
++	conns    map[net.Conn]struct{}
++}
++
++type streamTarget struct {
++	ip   gonet.IP
++	port net.Port
++}
++
++func targetHostAddress(t *testing.T) gonet.IP {
++	t.Helper()
++	ifaces, err := gonet.Interfaces()
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, iface := range ifaces {
++		if iface.Flags&gonet.FlagUp == 0 || iface.Flags&gonet.FlagLoopback != 0 {
++			continue
++		}
++		addrs, err := iface.Addrs()
++		if err != nil {
++			continue
++		}
++		for _, addr := range addrs {
++			ipNet, ok := addr.(*gonet.IPNet)
++			if !ok || ipNet.IP.To4() == nil {
++				continue
++			}
++			if ip, ok := netip.AddrFromSlice(ipNet.IP.To4()); ok && ip.IsPrivate() {
++				return ipNet.IP.To4()
++			}
++		}
++	}
++	t.Skip("this host has no non-loopback private IPv4 address for the download target")
++	return nil
++}
++
++func startStreamServer(t *testing.T, tlsConfig *stdtls.Config) streamTarget {
++	t.Helper()
++	ip := targetHostAddress(t)
++	listener, err := net.Listen("tcp4", gonet.JoinHostPort(ip.String(), "0"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	s := &streamServer{listener: listener, tls: tlsConfig, conns: make(map[net.Conn]struct{})}
++	go s.serve()
++	t.Cleanup(s.close)
++	return streamTarget{ip: ip, port: net.Port(listener.Addr().(*net.TCPAddr).Port)}
++}
++
++func allowingFreedom(target streamTarget) *core.OutboundHandlerConfig {
++	allow := &freedom.PrivateTargetRule{Ip: []*router.GeoIP{{Cidr: []*router.CIDR{{Ip: target.ip, Prefix: 32}}}}}
++	return &core.OutboundHandlerConfig{ProxySettings: serial.ToTypedMessage(&freedom.Config{FinalRules: []*freedom.PrivateTargetRule{allow}})}
++}
++
++func (s *streamServer) serve() {
++	for {
++		conn, err := s.listener.Accept()
++		if err != nil {
++			return
++		}
++		if s.tls != nil {
++			conn = stdtls.Server(conn, s.tls)
++		}
++		s.mu.Lock()
++		s.conns[conn] = struct{}{}
++		s.mu.Unlock()
++		go s.stream(conn)
++	}
++}
++
++func (s *streamServer) stream(conn net.Conn) {
++	defer func() {
++		s.mu.Lock()
++		delete(s.conns, conn)
++		s.mu.Unlock()
++		conn.Close()
++	}()
++	payload := bytes.Repeat([]byte{'s'}, 32*1024)
++	for {
++		if _, err := conn.Write(payload); err != nil {
++			return
++		}
++	}
++}
++
++func (s *streamServer) close() {
++	s.listener.Close()
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	for conn := range s.conns {
++		conn.Close()
++	}
++}
++
++type downloads struct {
++	received atomic.Int64
++	ended    atomic.Int32
++	conns    []net.Conn
++}
++
++func startDownloads(t *testing.T, port net.Port, count int, trust *x509.CertPool) *downloads {
++	t.Helper()
++	d := &downloads{}
++	for range count {
++		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
++		if err != nil {
++			t.Fatal(err)
++		}
++		if trust != nil {
++			conn = stdtls.Client(conn, &stdtls.Config{RootCAs: trust, MinVersion: stdtls.VersionTLS13, ServerName: "localhost"})
++		}
++		if _, err := conn.Write([]byte("GET /stream\n")); err != nil {
++			t.Fatal(err)
++		}
++		d.conns = append(d.conns, conn)
++		go func() {
++			buffer := make([]byte, 64*1024)
++			for {
++				n, err := conn.Read(buffer)
++				d.received.Add(int64(n))
++				if err != nil {
++					d.ended.Add(1)
++					return
++				}
++			}
++		}()
++	}
++	t.Cleanup(d.close)
++	return d
++}
++
++func (d *downloads) close() {
++	for _, conn := range d.conns {
++		conn.Close()
++	}
++}
++
++func (d *downloads) waitFor(t *testing.T, want int64) {
++	t.Helper()
++	deadline := time.Now().Add(20 * time.Second)
++	for d.received.Load() < want {
++		if time.Now().After(deadline) {
++			t.Fatalf("downloads carried only %d of %d bytes", d.received.Load(), want)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++func (d *downloads) mbps(window time.Duration) float64 {
++	before := d.received.Load()
++	start := time.Now()
++	time.Sleep(window)
++	return float64(d.received.Load()-before) * 8 / time.Since(start).Seconds() / 1e6
++}
++
++func requireRate(t *testing.T, label string, got, want float64) {
++	t.Helper()
++	if math.Abs(got-want) > want*0.10 {
++		t.Fatalf("%s carried %.2f Mbit/s, want %.2f +-10%%", label, got, want)
++	}
++	t.Logf("%s carried %.2f Mbit/s (cap %.2f)", label, got, want)
++}
++
++type lockedBuffer struct {
++	mu sync.Mutex
++	b  bytes.Buffer
++}
++
++func (l *lockedBuffer) Write(p []byte) (int, error) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return l.b.Write(p)
++}
++
++func (l *lockedBuffer) count(marker string) int {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return strings.Count(l.b.String(), marker)
++}
++
++func speedCapBinary(t *testing.T) string {
++	t.Helper()
++	if path := os.Getenv("XRAY_SPEEDCAP_BINARY"); path != "" {
++		return path
++	}
++	if err := BuildXray(); err != nil {
++		t.Fatal(err)
++	}
++	return testBinaryPath
++}
++
++func startCapturedXray(t *testing.T, config *core.Config, env ...string) *lockedBuffer {
++	t.Helper()
++	binary := speedCapBinary(t)
++	raw, err := proto.Marshal(withDefaultApps(config))
++	if err != nil {
++		t.Fatal(err)
++	}
++	output := &lockedBuffer{}
++	cmd := exec.Command(binary, "-config=stdin:", "-format=pb")
++	cmd.Stdin = bytes.NewReader(raw)
++	cmd.Stdout = output
++	cmd.Stderr = output
++	cmd.Env = append(os.Environ(), env...)
++	if err := cmd.Start(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() {
++		cmd.Process.Kill()
++		cmd.Wait()
++		if t.Failed() {
++			t.Logf("xray output:\n%s", output.b.String())
++		}
++	})
++	return output
++}
++
++func waitListening(t *testing.T, ports ...net.Port) {
++	t.Helper()
++	for _, port := range ports {
++		deadline := time.Now().Add(10 * time.Second)
++		for {
++			conn, err := (&net.Dialer{Timeout: 200 * time.Millisecond}).Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
++			if err == nil {
++				conn.Close()
++				break
++			}
++			if time.Now().After(deadline) {
++				t.Fatalf("port %d never started listening", port)
++			}
++			time.Sleep(50 * time.Millisecond)
++		}
++	}
++}
++
++func speedCapPolicy() *serial.TypedMessage {
++	return serial.ToTypedMessage(&policy.Config{
++		Level: map[uint32]*policy.Policy{
++			0: {
++				Timeout: &policy.Policy_Timeout{
++					UplinkOnly:   &policy.Second{Value: 0},
++					DownlinkOnly: &policy.Second{Value: 0},
++				},
++				Stats: &policy.Policy_Stats{UserUplink: true, UserDownlink: true},
++			},
++		},
++	})
++}
++
++func apiApps(apiTag string) []*serial.TypedMessage {
++	return []*serial.TypedMessage{
++		serial.ToTypedMessage(&commander.Config{
++			Tag:     apiTag,
++			Service: []*serial.TypedMessage{serial.ToTypedMessage(&command.Config{})},
++		}),
++		serial.ToTypedMessage(&stats.Config{}),
++		serial.ToTypedMessage(&router.Config{
++			Rule: []*router.RoutingRule{{
++				InboundTag: []string{apiTag},
++				TargetTag:  &router.RoutingRule_Tag{Tag: apiTag},
++			}},
++		}),
++		speedCapPolicy(),
++	}
++}
++
++func apiInbound(apiTag string, apiPort net.Port) *core.InboundHandlerConfig {
++	return &core.InboundHandlerConfig{
++		Tag: apiTag,
++		ReceiverSettings: serial.ToTypedMessage(&proxyman.ReceiverConfig{
++			PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(apiPort)}},
++			Listen:   net.NewIPOrDomain(net.LocalHostIP),
++		}),
++		ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
++			Address:  net.NewIPOrDomain(net.LocalHostIP),
++			Port:     uint32(apiPort),
++			Networks: []net.Network{net.Network_TCP},
++		}),
++	}
++}
++
++func listenOn(port net.Port, stream *internet.StreamConfig) *serial.TypedMessage {
++	return serial.ToTypedMessage(&proxyman.ReceiverConfig{
++		PortList:       &net.PortList{Range: []*net.PortRange{net.SinglePortRange(port)}},
++		Listen:         net.NewIPOrDomain(net.LocalHostIP),
++		StreamSettings: stream,
++	})
++}
++
++type speedClientRoute struct {
++	port     net.Port
++	target   streamTarget
++	outbound *core.OutboundHandlerConfig
++}
++
++func speedCapClient(routes ...speedClientRoute) *core.Config {
++	config := &core.Config{App: []*serial.TypedMessage{speedCapPolicy()}}
++	rules := make([]*router.RoutingRule, 0, len(routes))
++	for i, route := range routes {
++		inTag := fmt.Sprintf("in-%d", i)
++		outTag := fmt.Sprintf("out-%d", i)
++		config.Inbound = append(config.Inbound, &core.InboundHandlerConfig{
++			Tag:              inTag,
++			ReceiverSettings: listenOn(route.port, nil),
++			ProxySettings: serial.ToTypedMessage(&dokodemo.Config{
++				Address:  net.NewIPOrDomain(net.IPAddress(route.target.ip)),
++				Port:     uint32(route.target.port),
++				Networks: []net.Network{net.Network_TCP},
++			}),
++		})
++		route.outbound.Tag = outTag
++		config.Outbound = append(config.Outbound, route.outbound)
++		rules = append(rules, &router.RoutingRule{InboundTag: []string{inTag}, TargetTag: &router.RoutingRule_Tag{Tag: outTag}})
++	}
++	config.App = append(config.App, serial.ToTypedMessage(&router.Config{Rule: rules}))
++	return config
++}
++
++func vlessOut(serverPort net.Port, id string, flow string, stream *internet.StreamConfig) *core.OutboundHandlerConfig {
++	outbound := &core.OutboundHandlerConfig{
++		ProxySettings: serial.ToTypedMessage(&vlessoutbound.Config{
++			Vnext: &protocol.ServerEndpoint{
++				Address: net.NewIPOrDomain(net.LocalHostIP),
++				Port:    uint32(serverPort),
++				User:    &protocol.User{Account: serial.ToTypedMessage(&vless.Account{Id: id, Flow: flow, Encryption: "none"})},
++			},
++		}),
++	}
++	if stream != nil {
++		outbound.SenderSettings = serial.ToTypedMessage(&proxyman.SenderConfig{StreamSettings: stream})
++	}
++	return outbound
++}
++
++func vmessOut(serverPort net.Port, id string) *core.OutboundHandlerConfig {
++	return &core.OutboundHandlerConfig{
++		ProxySettings: serial.ToTypedMessage(&vmessoutbound.Config{
++			Receiver: &protocol.ServerEndpoint{
++				Address: net.NewIPOrDomain(net.LocalHostIP),
++				Port:    uint32(serverPort),
++				User: &protocol.User{Account: serial.ToTypedMessage(&vmess.Account{
++					Id:               id,
++					SecuritySettings: &protocol.SecurityConfig{Type: protocol.SecurityType_AES128_GCM},
++				})},
++			},
++		}),
++	}
++}
++
++type plainSpeedCapLab struct {
++	apiPort   net.Port
++	target    streamTarget
++	aliceVL   net.Port
++	aliceVM   net.Port
++	bobVL     net.Port
++	serverOut *lockedBuffer
++}
++
++func startPlainSpeedCapLab(t *testing.T, env ...string) *plainSpeedCapLab {
++	t.Helper()
++	target := startStreamServer(t, nil)
++	aliceVLESS := uuid.New()
++	aliceVMess := uuid.New()
++	bobVLESS := uuid.New()
++
++	lab := &plainSpeedCapLab{apiPort: tcp.PickPort(), target: target}
++	vlessPort := tcp.PickPort()
++	vmessPort := tcp.PickPort()
++	server := &core.Config{
++		App: apiApps("api"),
++		Inbound: []*core.InboundHandlerConfig{
++			apiInbound("api", lab.apiPort),
++			{
++				Tag:              "vless",
++				ReceiverSettings: listenOn(vlessPort, nil),
++				ProxySettings: serial.ToTypedMessage(&vlessinbound.Config{
++					Decryption: "none",
++					Clients: []*protocol.User{
++						{Email: "alice", Account: serial.ToTypedMessage(&vless.Account{Id: aliceVLESS.String()})},
++						{Email: "bob", Account: serial.ToTypedMessage(&vless.Account{Id: bobVLESS.String()})},
++					},
++				}),
++			},
++			{
++				Tag:              "vmess",
++				ReceiverSettings: listenOn(vmessPort, nil),
++				ProxySettings: serial.ToTypedMessage(&vmessinbound.Config{
++					User: []*protocol.User{{Email: "alice", Account: serial.ToTypedMessage(&vmess.Account{Id: aliceVMess.String()})}},
++				}),
++			},
++		},
++		Outbound: []*core.OutboundHandlerConfig{allowingFreedom(target)},
++	}
++	lab.serverOut = startCapturedXray(t, server, env...)
++
++	lab.aliceVL, lab.aliceVM, lab.bobVL = tcp.PickPort(), tcp.PickPort(), tcp.PickPort()
++	startCapturedXray(t, speedCapClient(
++		speedClientRoute{port: lab.aliceVL, target: target, outbound: vlessOut(vlessPort, aliceVLESS.String(), "", nil)},
++		speedClientRoute{port: lab.aliceVM, target: target, outbound: vmessOut(vmessPort, aliceVMess.String())},
++		speedClientRoute{port: lab.bobVL, target: target, outbound: vlessOut(vlessPort, bobVLESS.String(), "", nil)},
++	))
++	waitListening(t, lab.apiPort, vlessPort, vmessPort, lab.aliceVL, lab.aliceVM, lab.bobVL)
++	return lab
++}
++
++func TestSpeedCapHoldsAcrossProtocolsAndParallelConnections(t *testing.T) {
++	lab := startPlainSpeedCapLab(t)
++	setUserSpeeds(t, lab.apiPort, "vless", speedCapOperation(false, 0, speedEntry{email: "alice", down: 10_000_000, revision: 1}))
++
++	alice := startDownloads(t, lab.aliceVL, 4, nil)
++	aliceVMess := startDownloads(t, lab.aliceVM, 4, nil)
++	bob := startDownloads(t, lab.bobVL, 2, nil)
++	alice.waitFor(t, 1)
++	aliceVMess.waitFor(t, 1)
++	bob.waitFor(t, 1)
++
++	start := time.Now()
++	aliceBefore := alice.received.Load() + aliceVMess.received.Load()
++	bobBefore := bob.received.Load()
++	time.Sleep(30 * time.Second)
++	elapsed := time.Since(start).Seconds()
++	aliceMbps := float64(alice.received.Load()+aliceVMess.received.Load()-aliceBefore) * 8 / elapsed / 1e6
++	bobMbps := float64(bob.received.Load()-bobBefore) * 8 / elapsed / 1e6
++
++	requireRate(t, "alice over 30 s on 4 VLESS and 4 VMess connections", aliceMbps, 10)
++	if bobMbps < 100 {
++		t.Fatalf("uncapped bob on the same inbound and source address carried only %.2f Mbit/s", bobMbps)
++	}
++	t.Logf("uncapped bob carried %.0f Mbit/s", bobMbps)
++}
++
++func TestSpeedCapChangesReachLiveConnections(t *testing.T) {
++	lab := startPlainSpeedCapLab(t)
++	setUserSpeeds(t, lab.apiPort, "vless", speedCapOperation(false, 0, speedEntry{email: "alice", down: 10_000_000, revision: 1}))
++	alice := startDownloads(t, lab.aliceVL, 8, nil)
++	alice.waitFor(t, 1)
++	time.Sleep(2 * time.Second)
++	requireRate(t, "alice at 10 Mbit/s", alice.mbps(6*time.Second), 10)
++
++	setUserSpeeds(t, lab.apiPort, "vless", speedCapOperation(false, 0, speedEntry{email: "alice", down: 20_000_000, revision: 2}))
++	time.Sleep(2 * time.Second)
++	requireRate(t, "alice raised to 20 Mbit/s on the same connections", alice.mbps(6*time.Second), 20)
++
++	setUserSpeeds(t, lab.apiPort, "vless", speedCapOperation(false, 0, speedEntry{email: "alice", down: 5_000_000, revision: 1}))
++	time.Sleep(2 * time.Second)
++	requireRate(t, "alice after a stale revision 1 diff", alice.mbps(4*time.Second), 20)
++
++	setUserSpeeds(t, lab.apiPort, "vless", speedCapOperation(false, 0, speedEntry{email: "alice", revision: 3}))
++	time.Sleep(time.Second)
++	if got := alice.mbps(3 * time.Second); got < 100 {
++		t.Fatalf("alice carried only %.2f Mbit/s after the cap was removed", got)
++	}
++	if ended := alice.ended.Load(); ended != 0 {
++		t.Fatalf("%d of alice's connections were closed by the cap changes", ended)
++	}
++}
++
++func TestSpeedCapFileIsInForceBeforeTheFirstConnection(t *testing.T) {
++	state, err := json.Marshal(map[string]any{
++		"floor":   0,
++		"entries": []map[string]any{{"email": "alice", "down_bps": 10_000_000, "up_bps": 0, "revision": 1}},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	path := filepath.Join(t.TempDir(), "speedcaps.json")
++	if err := os.WriteFile(path, state, 0o600); err != nil {
++		t.Fatal(err)
++	}
++	lab := startPlainSpeedCapLab(t, "XRAY_SPEED_CAP_FILE="+path)
++
++	alice := startDownloads(t, lab.aliceVL, 8, nil)
++	start := time.Now()
++	time.Sleep(5 * time.Second)
++	firstWindow := float64(alice.received.Load()) * 8 / time.Since(start).Seconds() / 1e6
++	if firstWindow > 10*6.0/5.0*1.10 {
++		t.Fatalf("alice carried %.2f Mbit/s in the first 5 s after the core started, the persisted 10 Mbit/s cap was not in force", firstWindow)
++	}
++	requireRate(t, "alice in the next window", alice.mbps(5*time.Second), 10)
++}
++
++type visionLab struct {
++	apiPort   net.Port
++	alice     net.Port
++	bob       net.Port
++	trust     *x509.CertPool
++	serverOut *lockedBuffer
++}
++
++func startVisionLab(t *testing.T) *visionLab {
++	t.Helper()
++	targetCert, _ := cert.MustGenerate(nil, cert.CommonName("localhost"), cert.DNSNames("localhost"))
++	certPEM, keyPEM := targetCert.ToPEM()
++	pair, err := stdtls.X509KeyPair(certPEM, keyPEM)
++	if err != nil {
++		t.Fatal(err)
++	}
++	trust := x509.NewCertPool()
++	if !trust.AppendCertsFromPEM(certPEM) {
++		t.Fatal("the target certificate did not parse")
++	}
++	target := startStreamServer(t, &stdtls.Config{Certificates: []stdtls.Certificate{pair}, MinVersion: stdtls.VersionTLS13})
++
++	proxyCert, proxyHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
++	aliceID, bobID := uuid.New(), uuid.New()
++	lab := &visionLab{apiPort: tcp.PickPort(), trust: trust}
++	serverPort := tcp.PickPort()
++	server := &core.Config{
++		App: append(apiApps("api"), serial.ToTypedMessage(&log.Config{
++			ErrorLogLevel: clog.Severity_Debug,
++			ErrorLogType:  log.LogType_Console,
++		})),
++		Inbound: []*core.InboundHandlerConfig{
++			apiInbound("api", lab.apiPort),
++			{
++				Tag: "vision",
++				ReceiverSettings: listenOn(serverPort, &internet.StreamConfig{
++					ProtocolName: "tcp",
++					SecurityType: serial.GetMessageType(&tls.Config{}),
++					SecuritySettings: []*serial.TypedMessage{
++						serial.ToTypedMessage(&tls.Config{Certificate: []*tls.Certificate{tls.ParseCertificate(proxyCert)}}),
++					},
++				}),
++				ProxySettings: serial.ToTypedMessage(&vlessinbound.Config{
++					Decryption: "none",
++					Clients: []*protocol.User{
++						{Email: "alice", Account: serial.ToTypedMessage(&vless.Account{Id: aliceID.String(), Flow: vless.XRV})},
++						{Email: "bob", Account: serial.ToTypedMessage(&vless.Account{Id: bobID.String(), Flow: vless.XRV})},
++					},
++				}),
++			},
++		},
++		Outbound: []*core.OutboundHandlerConfig{allowingFreedom(target)},
++	}
++	lab.serverOut = startCapturedXray(t, server)
++
++	clientStream := func() *internet.StreamConfig {
++		return &internet.StreamConfig{
++			ProtocolName:      "tcp",
++			TransportSettings: []*internet.TransportConfig{{ProtocolName: "tcp", Settings: serial.ToTypedMessage(&transtcp.Config{})}},
++			SecurityType:      serial.GetMessageType(&tls.Config{}),
++			SecuritySettings:  []*serial.TypedMessage{serial.ToTypedMessage(&tls.Config{PinnedPeerCertSha256: [][]byte{proxyHash[:]}})},
++		}
++	}
++	lab.alice, lab.bob = tcp.PickPort(), tcp.PickPort()
++	startCapturedXray(t, speedCapClient(
++		speedClientRoute{port: lab.alice, target: target, outbound: vlessOut(serverPort, aliceID.String(), vless.XRV, clientStream())},
++		speedClientRoute{port: lab.bob, target: target, outbound: vlessOut(serverPort, bobID.String(), vless.XRV, clientStream())},
++	))
++	waitListening(t, lab.apiPort, serverPort, lab.alice, lab.bob)
++	return lab
++}
++
++const spliceMarker = "CopyRawConn splice"
++
++func TestSpeedCapRefusesVisionSpliceForCappedUsers(t *testing.T) {
++	if runtime.GOOS != "linux" {
++		t.Skip("Vision splice exists only on Linux")
++	}
++	lab := startVisionLab(t)
++
++	bob := startDownloads(t, lab.bob, 2, lab.trust)
++	bob.waitFor(t, 4<<20)
++	if lab.serverOut.count(spliceMarker) == 0 {
++		t.Fatal("an uncapped Vision user was not spliced, the test cannot tell a refused splice from a missing one")
++	}
++	bob.close()
++	time.Sleep(500 * time.Millisecond)
++
++	setUserSpeeds(t, lab.apiPort, "vision", speedCapOperation(false, 0, speedEntry{email: "alice", down: 10_000_000, revision: 1}))
++	splicesBefore := lab.serverOut.count(spliceMarker)
++	alice := startDownloads(t, lab.alice, 4, lab.trust)
++	alice.waitFor(t, 1)
++	time.Sleep(2 * time.Second)
++	requireRate(t, "capped alice over Vision", alice.mbps(8*time.Second), 10)
++	if spliced := lab.serverOut.count(spliceMarker) - splicesBefore; spliced != 0 {
++		t.Fatalf("a capped Vision user was spliced %d times", spliced)
++	}
++}
++
++func TestSpeedCapStopsASpliceThatIsAlreadyRunning(t *testing.T) {
++	if runtime.GOOS != "linux" {
++		t.Skip("Vision splice exists only on Linux")
++	}
++	lab := startVisionLab(t)
++
++	bob := startDownloads(t, lab.bob, 4, lab.trust)
++	bob.waitFor(t, 8<<20)
++	if lab.serverOut.count(spliceMarker) == 0 {
++		t.Fatal("the uncapped Vision downloads were not spliced")
++	}
++	if got := bob.mbps(2 * time.Second); got < 100 {
++		t.Fatalf("spliced downloads carried only %.2f Mbit/s before the cap", got)
++	}
++
++	setUserSpeeds(t, lab.apiPort, "vision", speedCapOperation(false, 0, speedEntry{email: "bob", down: 10_000_000, revision: 1}))
++	time.Sleep(3 * time.Second)
++	requireRate(t, "bob capped while spliced", bob.mbps(8*time.Second), 10)
++	if ended := bob.ended.Load(); ended != 0 {
++		t.Fatalf("%d spliced connections were closed when the cap arrived", ended)
++	}
++}
