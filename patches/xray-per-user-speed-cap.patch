@@ -503,6 +503,319 @@ index 0000000..99396a1
 +  bool replace_all = 2;
 +  uint64 snapshot_revision = 3;
 +}
+diff --git a/app/proxyman/speedcap/differential_test.go b/app/proxyman/speedcap/differential_test.go
+new file mode 100644
+index 0000000..853d430
+--- /dev/null
++++ b/app/proxyman/speedcap/differential_test.go
+@@ -0,0 +1,307 @@
++package speedcap
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"math/rand"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"google.golang.org/protobuf/encoding/protowire"
++	"google.golang.org/protobuf/proto"
++
++	node "github.com/xtls/xray-core/testing/speedcapnode"
++)
++
++func nodeEncode(change node.Change) []byte {
++	appendVarint := func(b []byte, n protowire.Number, v uint64) []byte {
++		if v == 0 {
++			return b
++		}
++		b = protowire.AppendTag(b, n, protowire.VarintType)
++		return protowire.AppendVarint(b, v)
++	}
++	var value []byte
++	for _, e := range change.Entries {
++		var item []byte
++		if e.Email != "" {
++			item = protowire.AppendTag(item, 1, protowire.BytesType)
++			item = protowire.AppendString(item, e.Email)
++		}
++		item = appendVarint(item, 2, e.Down)
++		item = appendVarint(item, 3, e.Up)
++		item = appendVarint(item, 4, e.Revision)
++		value = protowire.AppendTag(value, 1, protowire.BytesType)
++		value = protowire.AppendBytes(value, item)
++	}
++	if change.ReplaceAll {
++		value = appendVarint(value, 2, 1)
++	}
++	return appendVarint(value, 3, change.Snapshot)
++}
++
++type mirroredCore struct {
++	reg  *Registry
++	mode int
++}
++
++func (c *mirroredCore) push(_ context.Context, change node.Change) error {
++	if c.mode == 1 {
++		return errors.New("core unavailable")
++	}
++	var op SetUserSpeedsOperation
++	if err := proto.Unmarshal(nodeEncode(change), &op); err != nil {
++		return err
++	}
++	op.ApplyTo(c.reg)
++	if c.mode == 2 {
++		return errors.New("answer lost after the core applied it")
++	}
++	return nil
++}
++
++type oracleRecord struct{ down, up, rev uint64 }
++
++type oracle struct {
++	floor uint64
++	recs  map[string]oracleRecord
++}
++
++func (o *oracle) apply(req node.Request) {
++	if req.ReplaceAll && req.Snapshot < o.floor {
++		return
++	}
++	listed := map[string]bool{}
++	for _, e := range req.Entries {
++		if e.Email == "" || e.Revision == 0 {
++			continue
++		}
++		key := strings.ToLower(e.Email)
++		if req.ReplaceAll {
++			listed[key] = true
++		}
++		st := o.recs[key]
++		if req.ReplaceAll {
++			if st.rev <= req.Snapshot || e.Revision > st.rev {
++				o.recs[key] = oracleRecord{e.Down, e.Up, max(e.Revision, req.Snapshot)}
++			}
++		} else if e.Revision > max(st.rev, o.floor) {
++			o.recs[key] = oracleRecord{e.Down, e.Up, e.Revision}
++		}
++	}
++	if req.ReplaceAll {
++		for k, r := range o.recs {
++			if !listed[k] && r.rev <= req.Snapshot {
++				delete(o.recs, k)
++			}
++		}
++		o.floor = req.Snapshot
++		for k, r := range o.recs {
++			if r.down == 0 && r.up == 0 && r.rev <= o.floor {
++				delete(o.recs, k)
++			}
++		}
++	}
++}
++
++func (o *oracle) high() uint64 {
++	h := o.floor
++	for _, r := range o.recs {
++		h = max(h, r.rev)
++	}
++	return h
++}
++
++func compareWithOracle(o *oracle, nodeState node.State, core State, reg *Registry) error {
++	if nodeState.Floor != o.floor {
++		return fmt.Errorf("node floor %d, oracle floor %d", nodeState.Floor, o.floor)
++	}
++	if len(nodeState.Entries) != len(o.recs) {
++		return fmt.Errorf("node holds %d records, oracle %d: node=%v oracle=%v", len(nodeState.Entries), len(o.recs), nodeState.Entries, o.recs)
++	}
++	for _, e := range nodeState.Entries {
++		if r, ok := o.recs[e.Email]; !ok || r.down != e.Down || r.up != e.Up || max(r.rev, o.floor) != max(e.Revision, nodeState.Floor) {
++			return fmt.Errorf("node record %v, oracle %v", e, o.recs[e.Email])
++		}
++	}
++	if core.Floor != nodeState.Floor {
++		return fmt.Errorf("core floor %d, node floor %d", core.Floor, nodeState.Floor)
++	}
++	if len(core.Entries) != len(nodeState.Entries) {
++		return fmt.Errorf("core holds %v, node holds %v", core.Entries, nodeState.Entries)
++	}
++	for i := range core.Entries {
++		c, n := core.Entries[i], nodeState.Entries[i]
++		if c.Email != n.Email || c.Down != n.Down || c.Up != n.Up || max(c.Revision, core.Floor) != max(n.Revision, nodeState.Floor) {
++			return fmt.Errorf("core %v, node %v", c, n)
++		}
++	}
++	for _, e := range core.Entries {
++		down, up := reg.Limit(e.Email)
++		if down != e.Down || up != e.Up {
++			return fmt.Errorf("core enforces %d/%d for %s while its record says %d/%d", down, up, e.Email, e.Down, e.Up)
++		}
++	}
++	for key, u := range *reg.users.Load() {
++		r, ok := o.recs[key]
++		if !ok || (r.down == 0 && r.up == 0) || u.slots[Downlink].bps.Load() != r.down || u.slots[Uplink].bps.Load() != r.up {
++			return fmt.Errorf("core user table holds %s with %d/%d, records %v", key, u.slots[Downlink].bps.Load(), u.slots[Uplink].bps.Load(), r)
++		}
++	}
++	return nil
++}
++
++func randomRequest(rng *rand.Rand, o *oracle) node.Request {
++	emails := []string{"1", "2", "3", "4", "5"}
++	caps := [][2]uint64{{0, 0}, {10, 0}, {20, 5}, {30, 30}}
++	high := o.high()
++	pick := func(lo, hi uint64) uint64 {
++		if hi < lo {
++			return lo
++		}
++		return lo + uint64(rng.Int63n(int64(hi-lo+1)))
++	}
++	var lo uint64
++	if high > 3 {
++		lo = high - 3
++	}
++	req := node.Request{ReplaceAll: rng.Intn(10) < 4}
++	if req.ReplaceAll {
++		var snapshotLow uint64
++		if o.floor > 2 {
++			snapshotLow = o.floor - 2
++		}
++		req.Snapshot = pick(snapshotLow, high+3)
++	}
++	for i := rng.Intn(5); i > 0; i-- {
++		c := caps[rng.Intn(len(caps))]
++		e := node.Entry{Email: emails[rng.Intn(len(emails))], Down: c[0], Up: c[1], Revision: pick(lo, high+3)}
++		if rng.Intn(25) == 0 {
++			e.Revision = 0
++		}
++		if rng.Intn(40) == 0 {
++			e.Email = ""
++		}
++		req.Entries = append(req.Entries, e)
++	}
++	return req
++}
++
++func checkOutcome(req node.Request, out node.Outcome, o *oracle, reg *Registry) error {
++	var wantRejected []string
++	for _, e := range req.Entries {
++		if e.Email == "" || e.Revision == 0 {
++			wantRejected = append(wantRejected, e.Email)
++		}
++	}
++	if len(out.Rejected) != len(wantRejected) {
++		return fmt.Errorf("rejected %v, want %v", out.Rejected, wantRejected)
++	}
++	if out.HighWater != o.high() {
++		return fmt.Errorf("high water %d, oracle %d", out.HighWater, o.high())
++	}
++	stale := map[string]bool{}
++	for _, s := range out.Stale {
++		stale[strings.ToLower(s)] = true
++	}
++	differs := map[string]bool{}
++	for _, e := range req.Entries {
++		if e.Email == "" || e.Revision == 0 {
++			continue
++		}
++		down, up := reg.Limit(e.Email)
++		if down != e.Down || up != e.Up {
++			differs[strings.ToLower(e.Email)] = true
++		}
++	}
++	for k := range differs {
++		if !stale[k] {
++			return fmt.Errorf("entry for %s differs from the enforced cap but is not stale (stale=%v)", k, out.Stale)
++		}
++	}
++	for k := range stale {
++		if !differs[k] {
++			return fmt.Errorf("%s reported stale although every entry for it matches the enforced cap", k)
++		}
++	}
++	return nil
++}
++
++func runDifferential(t *testing.T, seed int64, steps int, path string) {
++	rng := rand.New(rand.NewSource(seed))
++	ctx := context.Background()
++	o := &oracle{recs: map[string]oracleRecord{}}
++	store := node.Open(path)
++	core := &mirroredCore{reg: NewRegistry()}
++	restartCore := func() {
++		core.reg = NewRegistry()
++		if path != "" {
++			if err := core.reg.LoadFile(path); err != nil {
++				t.Fatalf("seed %d: the core could not load the node file: %v", seed, err)
++			}
++		} else {
++			state := store.State()
++			entries := make([]Entry, 0, len(state.Entries))
++			for _, e := range state.Entries {
++				entries = append(entries, Entry{Email: e.Email, Down: e.Down, Up: e.Up, Revision: e.Revision})
++			}
++			core.reg.Restore(State{Floor: state.Floor, Entries: entries})
++		}
++		store.MarkDirty()
++	}
++	for step := 0; step < steps; step++ {
++		switch roll := rng.Intn(100); {
++		case roll < 4:
++			restartCore()
++			continue
++		case roll < 6 && path != "":
++			store = node.Open(path)
++			restartCore()
++			continue
++		case roll < 9:
++			core.mode = 0
++			if err := store.Sync(ctx, core.push); err != nil {
++				t.Fatalf("seed %d step %d: sync failed: %v", seed, step, err)
++			}
++			if err := compareWithOracle(o, store.State(), core.reg.Snapshot(), core.reg); err != nil {
++				t.Fatalf("seed %d step %d after sync: %v", seed, step, err)
++			}
++			continue
++		}
++		req := randomRequest(rng, o)
++		core.mode = 0
++		if r := rng.Intn(10); r == 0 {
++			core.mode = 1
++		} else if r == 1 {
++			core.mode = 2
++		}
++		out, err := store.Apply(ctx, req, core.push)
++		o.apply(req)
++		if err != nil {
++			if core.mode == 0 {
++				t.Fatalf("seed %d step %d: unexpected error %v", seed, step, err)
++			}
++			continue
++		}
++		if err := compareWithOracle(o, store.State(), core.reg.Snapshot(), core.reg); err != nil {
++			t.Fatalf("seed %d step %d request %+v: %v", seed, step, req, err)
++		}
++		if err := checkOutcome(req, out, o, core.reg); err != nil {
++			t.Fatalf("seed %d step %d request %+v: %v", seed, step, req, err)
++		}
++	}
++}
++
++func TestTheNodeStoreAndTheCoreRegistryStayIdenticalInMemory(t *testing.T) {
++	for seed := int64(1); seed <= 400; seed++ {
++		runDifferential(t, seed, 400, "")
++	}
++}
++
++func TestTheNodeStoreAndTheCoreRegistryStayIdenticalThroughTheFile(t *testing.T) {
++	for seed := int64(1001); seed <= 1006; seed++ {
++		runDifferential(t, seed, 150, filepath.Join(t.TempDir(), "speed_caps.json"))
++	}
++}
 diff --git a/app/proxyman/speedcap/limiter_test.go b/app/proxyman/speedcap/limiter_test.go
 new file mode 100644
 index 0000000..8cc3669
@@ -1062,7 +1375,7 @@ index 0000000..d0a906d
 +}
 diff --git a/app/proxyman/speedcap/registry.go b/app/proxyman/speedcap/registry.go
 new file mode 100644
-index 0000000..43f7d1b
+index 0000000..9050c45
 --- /dev/null
 +++ b/app/proxyman/speedcap/registry.go
 @@ -0,0 +1,383 @@
@@ -1185,12 +1498,12 @@ index 0000000..43f7d1b
 +	}
 +	for _, entry := range entries {
 +		key := Normalize(entry.Email)
-+		if listed != nil && key != "" {
-+			listed[key] = struct{}{}
-+		}
 +		if reason := invalidReason(entry); reason != "" {
 +			result.Invalid = append(result.Invalid, Invalid{Email: entry.Email, Reason: reason})
 +			continue
++		}
++		if listed != nil {
++			listed[key] = struct{}{}
 +		}
 +		stored, known := r.records[key]
 +		if !accepts(stored.revision, entry.Revision, r.floor, replaceAll, snapshot) {
@@ -1451,10 +1764,10 @@ index 0000000..43f7d1b
 +}
 diff --git a/app/proxyman/speedcap/registry_test.go b/app/proxyman/speedcap/registry_test.go
 new file mode 100644
-index 0000000..9226a16
+index 0000000..ae788f2
 --- /dev/null
 +++ b/app/proxyman/speedcap/registry_test.go
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,272 @@
 +package speedcap
 +
 +import (
@@ -1711,6 +2024,20 @@ index 0000000..9226a16
 +	}
 +	if r.Generation() != generation {
 +		t.Fatal("a repeated snapshot bumped the generation")
++	}
++}
++
++func TestInvalidSnapshotEntriesCountAsNotListed(t *testing.T) {
++	r := NewRegistry()
++	r.Apply([]Entry{entry("x", 10_000_000, 0, 3), entry("y", 20_000_000, 0, 4)}, false, 0)
++	result := r.Apply([]Entry{entry("x", 10_000_000, 0, 0), entry("y", 20_000_000, 0, 4)}, true, 9)
++	if len(result.Invalid) != 1 || result.Removed != 1 {
++		t.Fatalf("unexpected result %+v", result)
++	}
++	requireCaps(t, r, "x", 0, 0)
++	requireCaps(t, r, "y", 20_000_000, 0)
++	if got := r.Snapshot(); len(got.Entries) != 1 || got.Entries[0].Email != "y" || got.Floor != 9 {
++		t.Fatalf("an invalid entry kept an old record: %+v", got)
 +	}
 +}
 diff --git a/proxy/proxy.go b/proxy/proxy.go
@@ -2528,4 +2855,387 @@ index 0000000..b86cdb8
 +	if ended := bob.ended.Load(); ended != 0 {
 +		t.Fatalf("%d spliced connections were closed when the cap arrived", ended)
 +	}
++}
+diff --git a/testing/speedcapnode/store.go b/testing/speedcapnode/store.go
+new file mode 100644
+index 0000000..54b2bc3
+--- /dev/null
++++ b/testing/speedcapnode/store.go
+@@ -0,0 +1,377 @@
++package speedcapnode
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"log"
++	"os"
++	"path/filepath"
++	"sort"
++	"strings"
++	"sync"
++	"time"
++)
++
++const stateVersion = 1
++
++var ErrPersist = errors.New("speed caps could not be persisted")
++
++type Entry struct {
++	Email    string `json:"email"`
++	Down     uint64 `json:"down_bps"`
++	Up       uint64 `json:"up_bps"`
++	Revision uint64 `json:"revision"`
++}
++
++type State struct {
++	Version int     `json:"version"`
++	Floor   uint64  `json:"floor"`
++	Entries []Entry `json:"entries"`
++}
++
++type Request struct {
++	Entries    []Entry
++	ReplaceAll bool
++	Snapshot   uint64
++}
++
++type Change struct {
++	Entries    []Entry
++	ReplaceAll bool
++	Snapshot   uint64
++}
++
++type Rejection struct {
++	Email  string
++	Reason string
++}
++
++type Outcome struct {
++	Rejected  []Rejection
++	Stale     []string
++	HighWater uint64
++	Changed   int
++	Pushed    bool
++}
++
++type PushFunc func(context.Context, Change) error
++
++type record struct {
++	down     uint64
++	up       uint64
++	revision uint64
++}
++
++type Store struct {
++	mu      sync.Mutex
++	path    string
++	floor   uint64
++	records map[string]record
++	dirty   bool
++}
++
++func Normalize(email string) string {
++	return strings.ToLower(email)
++}
++
++func NewMemoryStore() *Store {
++	return &Store{records: make(map[string]record), dirty: true}
++}
++
++func Open(path string) *Store {
++	s := NewMemoryStore()
++	s.path = path
++	if path == "" {
++		return s
++	}
++	raw, err := os.ReadFile(path)
++	switch {
++	case errors.Is(err, os.ErrNotExist):
++		return s
++	case err != nil:
++		log.Printf("speed caps: %s could not be read, starting without caps until the panel resends them: %v", path, err)
++		return s
++	}
++	var state State
++	if err := json.Unmarshal(raw, &state); err != nil {
++		kept := fmt.Sprintf("%s.corrupt-%d", path, time.Now().Unix())
++		if renameErr := os.Rename(path, kept); renameErr != nil {
++			log.Printf("speed caps: %s is corrupt (%v) and could not be moved aside: %v", path, err, renameErr)
++		} else {
++			log.Printf("speed caps: %s is corrupt (%v), kept as %s, starting without caps until the panel resends them", path, err, kept)
++		}
++		return s
++	}
++	s.floor = state.Floor
++	for _, entry := range state.Entries {
++		key := Normalize(entry.Email)
++		if key == "" || entry.Revision == 0 {
++			continue
++		}
++		s.records[key] = record{down: entry.Down, up: entry.Up, revision: entry.Revision}
++	}
++	return s
++}
++
++func (s *Store) Path() string {
++	if s == nil {
++		return ""
++	}
++	return s.path
++}
++
++func invalidReason(entry Entry) string {
++	switch {
++	case entry.Email == "":
++		return "email must not be empty"
++	case entry.Revision == 0:
++		return "revision must be positive"
++	}
++	return ""
++}
++
++func accepts(stored, revision, floor uint64, replaceAll bool, snapshot uint64) bool {
++	if replaceAll {
++		return stored <= snapshot || revision > stored
++	}
++	return revision > max(stored, floor)
++}
++
++type plan struct {
++	floor    uint64
++	records  map[string]record
++	changed  []string
++	rejected []Rejection
++	stale    []string
++}
++
++func (s *Store) plan(request Request) plan {
++	p := s.planChanges(request)
++	p.markStale(request.Entries)
++	return p
++}
++
++func (s *Store) planChanges(request Request) plan {
++	p := plan{floor: s.floor, records: make(map[string]record, len(s.records))}
++	for key, rec := range s.records {
++		p.records[key] = rec
++	}
++	ignored := request.ReplaceAll && request.Snapshot < s.floor
++
++	touched := make(map[string]struct{})
++	listed := make(map[string]struct{})
++	for _, entry := range request.Entries {
++		key := Normalize(entry.Email)
++		if reason := invalidReason(entry); reason != "" {
++			p.rejected = append(p.rejected, Rejection{Email: entry.Email, Reason: reason})
++			continue
++		}
++		if request.ReplaceAll {
++			listed[key] = struct{}{}
++		}
++		stored, known := p.records[key]
++		if ignored || !accepts(stored.revision, entry.Revision, p.floor, request.ReplaceAll, request.Snapshot) {
++			continue
++		}
++		revision := entry.Revision
++		if request.ReplaceAll {
++			revision = max(revision, request.Snapshot)
++		}
++		updated := record{down: entry.Down, up: entry.Up, revision: revision}
++		if known && stored == updated {
++			continue
++		}
++		p.records[key] = updated
++		touched[key] = struct{}{}
++	}
++
++	if ignored {
++		return p
++	}
++
++	if request.ReplaceAll {
++		for key, rec := range p.records {
++			if _, ok := listed[key]; ok || rec.revision > request.Snapshot {
++				continue
++			}
++			delete(p.records, key)
++			touched[key] = struct{}{}
++		}
++		if request.Snapshot != p.floor {
++			touched[""] = struct{}{}
++		}
++		p.floor = request.Snapshot
++		for key, rec := range p.records {
++			if rec.down == 0 && rec.up == 0 && rec.revision <= p.floor {
++				delete(p.records, key)
++			}
++		}
++	}
++
++	for key := range touched {
++		p.changed = append(p.changed, key)
++	}
++	sort.Strings(p.changed)
++	return p
++}
++
++func (p *plan) markStale(entries []Entry) {
++	reported := make(map[string]struct{})
++	for _, entry := range entries {
++		if invalidReason(entry) != "" {
++			continue
++		}
++		key := Normalize(entry.Email)
++		if _, seen := reported[key]; seen {
++			continue
++		}
++		if current := p.records[key]; current.down != entry.Down || current.up != entry.Up {
++			reported[key] = struct{}{}
++			p.stale = append(p.stale, entry.Email)
++		}
++	}
++}
++
++func stateOf(floor uint64, records map[string]record) State {
++	state := State{Version: stateVersion, Floor: floor, Entries: make([]Entry, 0, len(records))}
++	for key, rec := range records {
++		state.Entries = append(state.Entries, Entry{Email: key, Down: rec.down, Up: rec.up, Revision: rec.revision})
++	}
++	sort.Slice(state.Entries, func(i, j int) bool { return state.Entries[i].Email < state.Entries[j].Email })
++	return state
++}
++
++func (s *Store) persist(state State) error {
++	if s.path == "" {
++		return nil
++	}
++	raw, err := json.Marshal(state)
++	if err != nil {
++		return err
++	}
++	dir := filepath.Dir(s.path)
++	if err := os.MkdirAll(dir, 0o700); err != nil {
++		return err
++	}
++	tmp, err := os.CreateTemp(dir, filepath.Base(s.path)+".tmp-*")
++	if err != nil {
++		return err
++	}
++	tmpName := tmp.Name()
++	defer os.Remove(tmpName)
++	if _, err := tmp.Write(raw); err != nil {
++		tmp.Close()
++		return err
++	}
++	if err := tmp.Chmod(0o600); err != nil {
++		tmp.Close()
++		return err
++	}
++	if err := tmp.Sync(); err != nil {
++		tmp.Close()
++		return err
++	}
++	if err := tmp.Close(); err != nil {
++		return err
++	}
++	if err := os.Rename(tmpName, s.path); err != nil {
++		return err
++	}
++	if d, err := os.Open(dir); err == nil {
++		_ = d.Sync()
++		_ = d.Close()
++	}
++	return nil
++}
++
++func highWater(floor uint64, records map[string]record) uint64 {
++	high := floor
++	for _, rec := range records {
++		high = max(high, rec.revision)
++	}
++	return high
++}
++
++func (s *Store) mirrorLocked() Change {
++	state := stateOf(s.floor, s.records)
++	return Change{Entries: state.Entries, ReplaceAll: true, Snapshot: s.floor}
++}
++
++func (s *Store) diffLocked(keys []string) Change {
++	change := Change{Entries: make([]Entry, 0, len(keys))}
++	for _, key := range keys {
++		rec := s.records[key]
++		change.Entries = append(change.Entries, Entry{Email: key, Down: rec.down, Up: rec.up, Revision: rec.revision})
++	}
++	return change
++}
++
++func (s *Store) Apply(ctx context.Context, request Request, push PushFunc) (Outcome, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	p := s.plan(request)
++	outcome := Outcome{Rejected: p.rejected, Stale: p.stale, Changed: len(p.changed)}
++	if len(p.changed) > 0 {
++		if err := s.persist(stateOf(p.floor, p.records)); err != nil {
++			return outcome, fmt.Errorf("%w: %v", ErrPersist, err)
++		}
++		s.floor, s.records = p.floor, p.records
++	}
++	outcome.HighWater = highWater(s.floor, s.records)
++
++	if len(p.changed) == 0 && !s.dirty {
++		return outcome, nil
++	}
++	change := s.mirrorLocked()
++	if !s.dirty && !request.ReplaceAll {
++		change = s.diffLocked(p.changed)
++	}
++	if err := push(ctx, change); err != nil {
++		s.dirty = true
++		return outcome, err
++	}
++	s.dirty = false
++	outcome.Pushed = true
++	return outcome, nil
++}
++
++func (s *Store) Sync(ctx context.Context, push PushFunc) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if err := push(ctx, s.mirrorLocked()); err != nil {
++		s.dirty = true
++		return err
++	}
++	s.dirty = false
++	return nil
++}
++
++func (s *Store) MarkDirty() {
++	if s == nil {
++		return
++	}
++	s.mu.Lock()
++	s.dirty = true
++	s.mu.Unlock()
++}
++
++func (s *Store) Dirty() bool {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.dirty
++}
++
++func (s *Store) State() State {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return stateOf(s.floor, s.records)
++}
++
++func (s *Store) HighWater() uint64 {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return highWater(s.floor, s.records)
 +}

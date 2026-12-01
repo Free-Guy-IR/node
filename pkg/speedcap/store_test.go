@@ -389,6 +389,21 @@ func TestStaleNamesEveryEntryWhoseCapIsNotInForce(t *testing.T) {
 	requireCoreMatches(t, s, core)
 }
 
+func TestInvalidSnapshotEntriesCountAsNotListed(t *testing.T) {
+	s, core := newSyncedStore(t)
+	apply(t, s, core, diff(e("x", 10_000_000, 0, 3), e("y", 20_000_000, 0, 4)))
+	outcome := apply(t, s, core, snapshot(9, e("x", 10_000_000, 0, 0), e("y", 20_000_000, 0, 4)))
+	if len(outcome.Rejected) != 1 {
+		t.Fatalf("rejected %v, want the revision 0 entry", outcome.Rejected)
+	}
+	requireCap(t, s, "x", 0)
+	requireCap(t, s, "y", 20_000_000)
+	if got := s.State(); len(got.Entries) != 1 || got.Entries[0].Email != "y" || got.Floor != 9 {
+		t.Fatalf("an invalid entry kept an old record: %+v", got)
+	}
+	requireCoreMatches(t, s, core)
+}
+
 func TestStaleComparesTheUploadCapToo(t *testing.T) {
 	s, core := newSyncedStore(t)
 	apply(t, s, core, diff(e("x", 10_000_000, 5_000_000, 5)))

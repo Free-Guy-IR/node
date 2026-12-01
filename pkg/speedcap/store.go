@@ -164,12 +164,12 @@ func (s *Store) planChanges(request Request) plan {
 	listed := make(map[string]struct{})
 	for _, entry := range request.Entries {
 		key := Normalize(entry.Email)
-		if request.ReplaceAll && key != "" {
-			listed[key] = struct{}{}
-		}
 		if reason := invalidReason(entry); reason != "" {
 			p.rejected = append(p.rejected, Rejection{Email: entry.Email, Reason: reason})
 			continue
+		}
+		if request.ReplaceAll {
+			listed[key] = struct{}{}
 		}
 		stored, known := p.records[key]
 		if ignored || !accepts(stored.revision, entry.Revision, p.floor, request.ReplaceAll, request.Snapshot) {
