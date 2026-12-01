@@ -46,6 +46,7 @@ type Core struct {
 	processStart              uint64
 	startupMu                 sync.RWMutex
 	runtimeMu                 sync.RWMutex
+	speedCapFile              string
 }
 
 func NewXRayCore(executablePath, assetsPath, configPath string, logBufferSize, startupLogTailSize int) (*Core, error) {
@@ -268,6 +269,9 @@ func (c *Core) Start(xConfig *Config, debugMode bool) error {
 
 	cmd := exec.Command(c.executablePath, "-c", "stdin:")
 	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+c.assetsPath)
+	if c.speedCapFile != "" {
+		cmd.Env = append(cmd.Env, speedCapFileEnv+"="+c.speedCapFile)
+	}
 	// Set process attributes for proper process management
 	setProcAttributes(cmd)
 

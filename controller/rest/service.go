@@ -53,6 +53,7 @@ func (s *Service) setRouter() {
 			statsGroup.Get("/system", s.GetSystemStats)
 		})
 		private.Put("/user/sync", s.SyncUser)
+		private.Put("/user/speeds", s.SetUserSpeeds)
 		private.Put("/users/sync", s.SyncUsers)
 		private.Put("/users/sync/chunked", s.SyncUsersChunked)
 

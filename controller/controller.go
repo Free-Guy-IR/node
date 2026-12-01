@@ -18,6 +18,7 @@ import (
 	"github.com/pasarguard/node/common"
 	"github.com/pasarguard/node/config"
 	"github.com/pasarguard/node/pkg/netutil"
+	"github.com/pasarguard/node/pkg/speedcap"
 	"github.com/pasarguard/node/pkg/sysstats"
 )
 
@@ -55,6 +56,7 @@ type Controller struct {
 	syncDrainGrace time.Duration
 	newBackend     func(context.Context, *common.Backend, int, int) (backend.Backend, error)
 	carried        map[common.BackendType]map[string]int64
+	speedCaps      *speedcap.Store
 
 	ownRxTotal   int64
 	ownTxTotal   int64
@@ -71,6 +73,7 @@ func New(cfg *config.Config) *Controller {
 		apiPort:    netutil.FindFreePort(),
 		metricPort: netutil.FindFreePort(),
 		cancelFunc: cancel,
+		speedCaps:  speedcap.Open(cfg.SpeedCapStorePath),
 	}
 }
 
@@ -188,7 +191,7 @@ func (c *Controller) buildBackend(ctx context.Context, b *common.Backend, apiPor
 		if err != nil {
 			return nil, err
 		}
-		return xray.New(ctx, config, b.GetUsers(), apiPort, metricPort, c.cfg)
+		return xray.NewWithSpeedCaps(ctx, config, b.GetUsers(), apiPort, metricPort, c.cfg, c.speedCaps)
 
 	case common.BackendType_WIREGUARD:
 		config, err := wireguard.NewConfig(b.GetConfig())
@@ -485,6 +488,10 @@ func (c *Controller) BaseInfoResponse() *common.BaseInfoResponse {
 			response.FilterRulesStripped = degradation.FilterRulesStripped
 			response.FilterStripReason = degradation.Reason
 			response.StrippedRuleTags = degradation.StrippedRuleTags
+		}
+
+		if capper, ok := c.backend.(speedCapBackend); ok && c.primaryType == common.BackendType_XRAY {
+			response.SupportsSpeedCap = capper.SupportsSpeedCaps()
 		}
 	}
 

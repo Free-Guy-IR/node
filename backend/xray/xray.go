@@ -7,12 +7,14 @@ import (
 	"log"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pasarguard/node/backend"
 	"github.com/pasarguard/node/backend/xray/api"
 	"github.com/pasarguard/node/common"
 	"github.com/pasarguard/node/config"
+	"github.com/pasarguard/node/pkg/speedcap"
 )
 
 const fullSyncReadyTimeout = 3 * time.Minute
@@ -35,6 +37,9 @@ type Xray struct {
 	drainMu     sync.Mutex
 	restartCore func(*Config) error
 	readyPoll   time.Duration
+
+	speedCaps       *speedcap.Store
+	speedCapSupport atomic.Int32
 
 	fullSyncReady time.Duration
 	restoreReady  time.Duration
@@ -74,6 +79,10 @@ func (x *Xray) restartReadyLimit() time.Duration {
 }
 
 func New(ctx context.Context, xrayConfig *Config, users []*common.User, apiPort, metricPort int, cfg *config.Config) (*Xray, error) {
+	return NewWithSpeedCaps(ctx, xrayConfig, users, apiPort, metricPort, cfg, nil)
+}
+
+func NewWithSpeedCaps(ctx context.Context, xrayConfig *Config, users []*common.User, apiPort, metricPort int, cfg *config.Config, speedCaps *speedcap.Store) (*Xray, error) {
 	executableAbsolutePath, err := filepath.Abs(cfg.XrayExecutablePath)
 	if err != nil {
 		return nil, err
@@ -95,6 +104,7 @@ func New(ctx context.Context, xrayConfig *Config, users []*common.User, apiPort,
 		cancelFunc: xCancel,
 		cfg:        cfg,
 		metricPort: metricPort,
+		speedCaps:  speedCaps,
 	}
 
 	start := time.Now()
@@ -128,6 +138,7 @@ func New(ctx context.Context, xrayConfig *Config, users []*common.User, apiPort,
 		return nil, err
 	}
 
+	core.speedCapFile = speedCaps.Path()
 	xray.core = core
 
 	handler, err := api.NewXrayAPI(apiPort)
@@ -222,6 +233,7 @@ func (x *Xray) restartLocked(ctx context.Context) error {
 
 func (x *Xray) restartCoreWithConfig(config *Config) error {
 	answered := x.carryUnreadCounters()
+	x.speedCaps.MarkDirty()
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.shutDown {

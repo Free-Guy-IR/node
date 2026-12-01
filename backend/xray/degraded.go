@@ -101,6 +101,7 @@ func (x *Xray) startCoreAndWait(ctx context.Context, config *Config) error {
 		debug = x.cfg.Debug
 	}
 
+	x.speedCaps.MarkDirty()
 	if err := x.core.Start(config, debug); err != nil {
 		return err
 	}

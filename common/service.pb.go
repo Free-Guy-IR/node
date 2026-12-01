@@ -180,6 +180,7 @@ type BaseInfoResponse struct {
 	FilterRulesStripped bool                   `protobuf:"varint,5,opt,name=filter_rules_stripped,json=filterRulesStripped,proto3" json:"filter_rules_stripped,omitempty"`
 	FilterStripReason   string                 `protobuf:"bytes,6,opt,name=filter_strip_reason,json=filterStripReason,proto3" json:"filter_strip_reason,omitempty"`
 	StrippedRuleTags    []string               `protobuf:"bytes,7,rep,name=stripped_rule_tags,json=strippedRuleTags,proto3" json:"stripped_rule_tags,omitempty"`
+	SupportsSpeedCap    bool                   `protobuf:"varint,8,opt,name=supports_speed_cap,json=supportsSpeedCap,proto3" json:"supports_speed_cap,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -261,6 +262,13 @@ func (x *BaseInfoResponse) GetStrippedRuleTags() []string {
 		return x.StrippedRuleTags
 	}
 	return nil
+}
+
+func (x *BaseInfoResponse) GetSupportsSpeedCap() bool {
+	if x != nil {
+		return x.SupportsSpeedCap
+	}
+	return false
 }
 
 type Backend struct {
@@ -1897,6 +1905,254 @@ func (x *UsersChunk) GetLast() bool {
 	return false
 }
 
+type SpeedEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Email         string                 `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
+	DownBps       uint64                 `protobuf:"varint,2,opt,name=down_bps,json=downBps,proto3" json:"down_bps,omitempty"`
+	UpBps         uint64                 `protobuf:"varint,3,opt,name=up_bps,json=upBps,proto3" json:"up_bps,omitempty"`
+	Revision      uint64                 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SpeedEntry) Reset() {
+	*x = SpeedEntry{}
+	mi := &file_common_service_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SpeedEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SpeedEntry) ProtoMessage() {}
+
+func (x *SpeedEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_common_service_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SpeedEntry.ProtoReflect.Descriptor instead.
+func (*SpeedEntry) Descriptor() ([]byte, []int) {
+	return file_common_service_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *SpeedEntry) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *SpeedEntry) GetDownBps() uint64 {
+	if x != nil {
+		return x.DownBps
+	}
+	return 0
+}
+
+func (x *SpeedEntry) GetUpBps() uint64 {
+	if x != nil {
+		return x.UpBps
+	}
+	return 0
+}
+
+func (x *SpeedEntry) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+type SetUserSpeedsRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Entries          []*SpeedEntry          `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	ReplaceAll       bool                   `protobuf:"varint,2,opt,name=replace_all,json=replaceAll,proto3" json:"replace_all,omitempty"`
+	SnapshotRevision uint64                 `protobuf:"varint,3,opt,name=snapshot_revision,json=snapshotRevision,proto3" json:"snapshot_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SetUserSpeedsRequest) Reset() {
+	*x = SetUserSpeedsRequest{}
+	mi := &file_common_service_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetUserSpeedsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetUserSpeedsRequest) ProtoMessage() {}
+
+func (x *SetUserSpeedsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_common_service_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetUserSpeedsRequest.ProtoReflect.Descriptor instead.
+func (*SetUserSpeedsRequest) Descriptor() ([]byte, []int) {
+	return file_common_service_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *SetUserSpeedsRequest) GetEntries() []*SpeedEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *SetUserSpeedsRequest) GetReplaceAll() bool {
+	if x != nil {
+		return x.ReplaceAll
+	}
+	return false
+}
+
+func (x *SetUserSpeedsRequest) GetSnapshotRevision() uint64 {
+	if x != nil {
+		return x.SnapshotRevision
+	}
+	return 0
+}
+
+type SpeedRejection struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Email         string                 `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
+	Backend       string                 `protobuf:"bytes,2,opt,name=backend,proto3" json:"backend,omitempty"`
+	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SpeedRejection) Reset() {
+	*x = SpeedRejection{}
+	mi := &file_common_service_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SpeedRejection) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SpeedRejection) ProtoMessage() {}
+
+func (x *SpeedRejection) ProtoReflect() protoreflect.Message {
+	mi := &file_common_service_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SpeedRejection.ProtoReflect.Descriptor instead.
+func (*SpeedRejection) Descriptor() ([]byte, []int) {
+	return file_common_service_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *SpeedRejection) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *SpeedRejection) GetBackend() string {
+	if x != nil {
+		return x.Backend
+	}
+	return ""
+}
+
+func (x *SpeedRejection) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type SetUserSpeedsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Rejected      []*SpeedRejection      `protobuf:"bytes,1,rep,name=rejected,proto3" json:"rejected,omitempty"`
+	HighWater     uint64                 `protobuf:"varint,2,opt,name=high_water,json=highWater,proto3" json:"high_water,omitempty"`
+	Stale         []string               `protobuf:"bytes,3,rep,name=stale,proto3" json:"stale,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetUserSpeedsResponse) Reset() {
+	*x = SetUserSpeedsResponse{}
+	mi := &file_common_service_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetUserSpeedsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetUserSpeedsResponse) ProtoMessage() {}
+
+func (x *SetUserSpeedsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_common_service_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetUserSpeedsResponse.ProtoReflect.Descriptor instead.
+func (*SetUserSpeedsResponse) Descriptor() ([]byte, []int) {
+	return file_common_service_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *SetUserSpeedsResponse) GetRejected() []*SpeedRejection {
+	if x != nil {
+		return x.Rejected
+	}
+	return nil
+}
+
+func (x *SetUserSpeedsResponse) GetHighWater() uint64 {
+	if x != nil {
+		return x.HighWater
+	}
+	return 0
+}
+
+func (x *SetUserSpeedsResponse) GetStale() []string {
+	if x != nil {
+		return x.Stale
+	}
+	return nil
+}
+
 // Service for node management and connection
 // Routing (mirrors xray app/router/command, node-friendly shapes)
 type RoutingRule struct {
@@ -1909,7 +2165,7 @@ type RoutingRule struct {
 
 func (x *RoutingRule) Reset() {
 	*x = RoutingRule{}
-	mi := &file_common_service_proto_msgTypes[29]
+	mi := &file_common_service_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1921,7 +2177,7 @@ func (x *RoutingRule) String() string {
 func (*RoutingRule) ProtoMessage() {}
 
 func (x *RoutingRule) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[29]
+	mi := &file_common_service_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1934,7 +2190,7 @@ func (x *RoutingRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoutingRule.ProtoReflect.Descriptor instead.
 func (*RoutingRule) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{29}
+	return file_common_service_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *RoutingRule) GetOutboundTag() string {
@@ -1960,7 +2216,7 @@ type RoutingRulesResponse struct {
 
 func (x *RoutingRulesResponse) Reset() {
 	*x = RoutingRulesResponse{}
-	mi := &file_common_service_proto_msgTypes[30]
+	mi := &file_common_service_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1972,7 +2228,7 @@ func (x *RoutingRulesResponse) String() string {
 func (*RoutingRulesResponse) ProtoMessage() {}
 
 func (x *RoutingRulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[30]
+	mi := &file_common_service_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1985,7 +2241,7 @@ func (x *RoutingRulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoutingRulesResponse.ProtoReflect.Descriptor instead.
 func (*RoutingRulesResponse) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{30}
+	return file_common_service_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *RoutingRulesResponse) GetRules() []*RoutingRule {
@@ -2004,7 +2260,7 @@ type BalancerInfoRequest struct {
 
 func (x *BalancerInfoRequest) Reset() {
 	*x = BalancerInfoRequest{}
-	mi := &file_common_service_proto_msgTypes[31]
+	mi := &file_common_service_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2016,7 +2272,7 @@ func (x *BalancerInfoRequest) String() string {
 func (*BalancerInfoRequest) ProtoMessage() {}
 
 func (x *BalancerInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[31]
+	mi := &file_common_service_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2029,7 +2285,7 @@ func (x *BalancerInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BalancerInfoRequest.ProtoReflect.Descriptor instead.
 func (*BalancerInfoRequest) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{31}
+	return file_common_service_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *BalancerInfoRequest) GetTag() string {
@@ -2049,7 +2305,7 @@ type BalancerInfoResponse struct {
 
 func (x *BalancerInfoResponse) Reset() {
 	*x = BalancerInfoResponse{}
-	mi := &file_common_service_proto_msgTypes[32]
+	mi := &file_common_service_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2061,7 +2317,7 @@ func (x *BalancerInfoResponse) String() string {
 func (*BalancerInfoResponse) ProtoMessage() {}
 
 func (x *BalancerInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[32]
+	mi := &file_common_service_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2074,7 +2330,7 @@ func (x *BalancerInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BalancerInfoResponse.ProtoReflect.Descriptor instead.
 func (*BalancerInfoResponse) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{32}
+	return file_common_service_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *BalancerInfoResponse) GetOverrideTarget() string {
@@ -2109,7 +2365,7 @@ type TestRouteRequest struct {
 
 func (x *TestRouteRequest) Reset() {
 	*x = TestRouteRequest{}
-	mi := &file_common_service_proto_msgTypes[33]
+	mi := &file_common_service_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2121,7 +2377,7 @@ func (x *TestRouteRequest) String() string {
 func (*TestRouteRequest) ProtoMessage() {}
 
 func (x *TestRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[33]
+	mi := &file_common_service_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2134,7 +2390,7 @@ func (x *TestRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestRouteRequest.ProtoReflect.Descriptor instead.
 func (*TestRouteRequest) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{33}
+	return file_common_service_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *TestRouteRequest) GetInboundTag() string {
@@ -2220,7 +2476,7 @@ type RouteResult struct {
 
 func (x *RouteResult) Reset() {
 	*x = RouteResult{}
-	mi := &file_common_service_proto_msgTypes[34]
+	mi := &file_common_service_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2232,7 +2488,7 @@ func (x *RouteResult) String() string {
 func (*RouteResult) ProtoMessage() {}
 
 func (x *RouteResult) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[34]
+	mi := &file_common_service_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2245,7 +2501,7 @@ func (x *RouteResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteResult.ProtoReflect.Descriptor instead.
 func (*RouteResult) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{34}
+	return file_common_service_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *RouteResult) GetOutboundTag() string {
@@ -2296,7 +2552,7 @@ type AddRoutingRuleRequest struct {
 
 func (x *AddRoutingRuleRequest) Reset() {
 	*x = AddRoutingRuleRequest{}
-	mi := &file_common_service_proto_msgTypes[35]
+	mi := &file_common_service_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2308,7 +2564,7 @@ func (x *AddRoutingRuleRequest) String() string {
 func (*AddRoutingRuleRequest) ProtoMessage() {}
 
 func (x *AddRoutingRuleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[35]
+	mi := &file_common_service_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2321,7 +2577,7 @@ func (x *AddRoutingRuleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddRoutingRuleRequest.ProtoReflect.Descriptor instead.
 func (*AddRoutingRuleRequest) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{35}
+	return file_common_service_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *AddRoutingRuleRequest) GetRule() string {
@@ -2347,7 +2603,7 @@ type RemoveBackendRequest struct {
 
 func (x *RemoveBackendRequest) Reset() {
 	*x = RemoveBackendRequest{}
-	mi := &file_common_service_proto_msgTypes[36]
+	mi := &file_common_service_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2359,7 +2615,7 @@ func (x *RemoveBackendRequest) String() string {
 func (*RemoveBackendRequest) ProtoMessage() {}
 
 func (x *RemoveBackendRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[36]
+	mi := &file_common_service_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2372,7 +2628,7 @@ func (x *RemoveBackendRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveBackendRequest.ProtoReflect.Descriptor instead.
 func (*RemoveBackendRequest) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{36}
+	return file_common_service_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *RemoveBackendRequest) GetType() BackendType {
@@ -2391,7 +2647,7 @@ type BackendList struct {
 
 func (x *BackendList) Reset() {
 	*x = BackendList{}
-	mi := &file_common_service_proto_msgTypes[37]
+	mi := &file_common_service_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2403,7 +2659,7 @@ func (x *BackendList) String() string {
 func (*BackendList) ProtoMessage() {}
 
 func (x *BackendList) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[37]
+	mi := &file_common_service_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2416,7 +2672,7 @@ func (x *BackendList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackendList.ProtoReflect.Descriptor instead.
 func (*BackendList) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{37}
+	return file_common_service_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *BackendList) GetTypes() []BackendType {
@@ -2435,7 +2691,7 @@ type RemoveRoutingRuleRequest struct {
 
 func (x *RemoveRoutingRuleRequest) Reset() {
 	*x = RemoveRoutingRuleRequest{}
-	mi := &file_common_service_proto_msgTypes[38]
+	mi := &file_common_service_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2447,7 +2703,7 @@ func (x *RemoveRoutingRuleRequest) String() string {
 func (*RemoveRoutingRuleRequest) ProtoMessage() {}
 
 func (x *RemoveRoutingRuleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[38]
+	mi := &file_common_service_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2460,7 +2716,7 @@ func (x *RemoveRoutingRuleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveRoutingRuleRequest.ProtoReflect.Descriptor instead.
 func (*RemoveRoutingRuleRequest) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{38}
+	return file_common_service_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *RemoveRoutingRuleRequest) GetRuleTag() string {
@@ -2480,7 +2736,7 @@ type OverrideBalancerTargetRequest struct {
 
 func (x *OverrideBalancerTargetRequest) Reset() {
 	*x = OverrideBalancerTargetRequest{}
-	mi := &file_common_service_proto_msgTypes[39]
+	mi := &file_common_service_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2492,7 +2748,7 @@ func (x *OverrideBalancerTargetRequest) String() string {
 func (*OverrideBalancerTargetRequest) ProtoMessage() {}
 
 func (x *OverrideBalancerTargetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_common_service_proto_msgTypes[39]
+	mi := &file_common_service_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2505,7 +2761,7 @@ func (x *OverrideBalancerTargetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverrideBalancerTargetRequest.ProtoReflect.Descriptor instead.
 func (*OverrideBalancerTargetRequest) Descriptor() ([]byte, []int) {
-	return file_common_service_proto_rawDescGZIP(), []int{39}
+	return file_common_service_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *OverrideBalancerTargetRequest) GetBalancerTag() string {
@@ -2527,7 +2783,7 @@ var File_common_service_proto protoreflect.FileDescriptor
 const file_common_service_proto_rawDesc = "" +
 	"\n" +
 	"\x14common/service.proto\x12\aservice\"\a\n" +
-	"\x05Empty\"\xb3\x02\n" +
+	"\x05Empty\"\xe1\x02\n" +
 	"\x10BaseInfoResponse\x12\x18\n" +
 	"\astarted\x18\x01 \x01(\bR\astarted\x12!\n" +
 	"\fcore_version\x18\x02 \x01(\tR\vcoreVersion\x12!\n" +
@@ -2535,7 +2791,8 @@ const file_common_service_proto_rawDesc = "" +
 	"\x12supported_backends\x18\x04 \x03(\tR\x11supportedBackends\x122\n" +
 	"\x15filter_rules_stripped\x18\x05 \x01(\bR\x13filterRulesStripped\x12.\n" +
 	"\x13filter_strip_reason\x18\x06 \x01(\tR\x11filterStripReason\x12,\n" +
-	"\x12stripped_rule_tags\x18\a \x03(\tR\x10strippedRuleTags\"\xba\x01\n" +
+	"\x12stripped_rule_tags\x18\a \x03(\tR\x10strippedRuleTags\x12,\n" +
+	"\x12supports_speed_cap\x18\b \x01(\bR\x10supportsSpeedCap\"\xba\x01\n" +
 	"\aBackend\x12(\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x14.service.BackendTypeR\x04type\x12\x16\n" +
 	"\x06config\x18\x02 \x01(\tR\x06config\x12#\n" +
@@ -2653,7 +2910,27 @@ const file_common_service_proto_rawDesc = "" +
 	"UsersChunk\x12#\n" +
 	"\x05users\x18\x01 \x03(\v2\r.service.UserR\x05users\x12\x14\n" +
 	"\x05index\x18\x02 \x01(\x04R\x05index\x12\x12\n" +
-	"\x04last\x18\x03 \x01(\bR\x04last\"K\n" +
+	"\x04last\x18\x03 \x01(\bR\x04last\"p\n" +
+	"\n" +
+	"SpeedEntry\x12\x14\n" +
+	"\x05email\x18\x01 \x01(\tR\x05email\x12\x19\n" +
+	"\bdown_bps\x18\x02 \x01(\x04R\adownBps\x12\x15\n" +
+	"\x06up_bps\x18\x03 \x01(\x04R\x05upBps\x12\x1a\n" +
+	"\brevision\x18\x04 \x01(\x04R\brevision\"\x93\x01\n" +
+	"\x14SetUserSpeedsRequest\x12-\n" +
+	"\aentries\x18\x01 \x03(\v2\x13.service.SpeedEntryR\aentries\x12\x1f\n" +
+	"\vreplace_all\x18\x02 \x01(\bR\n" +
+	"replaceAll\x12+\n" +
+	"\x11snapshot_revision\x18\x03 \x01(\x04R\x10snapshotRevision\"X\n" +
+	"\x0eSpeedRejection\x12\x14\n" +
+	"\x05email\x18\x01 \x01(\tR\x05email\x12\x18\n" +
+	"\abackend\x18\x02 \x01(\tR\abackend\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\x81\x01\n" +
+	"\x15SetUserSpeedsResponse\x123\n" +
+	"\brejected\x18\x01 \x03(\v2\x17.service.SpeedRejectionR\brejected\x12\x1d\n" +
+	"\n" +
+	"high_water\x18\x02 \x01(\x04R\thighWater\x12\x14\n" +
+	"\x05stale\x18\x03 \x03(\tR\x05stale\"K\n" +
 	"\vRoutingRule\x12!\n" +
 	"\foutbound_tag\x18\x01 \x01(\tR\voutboundTag\x12\x19\n" +
 	"\brule_tag\x18\x02 \x01(\tR\aruleTag\"B\n" +
@@ -2714,7 +2991,7 @@ const file_common_service_proto_rawDesc = "" +
 	"\bInbounds\x10\x02\x12\v\n" +
 	"\aInbound\x10\x03\x12\r\n" +
 	"\tUsersStat\x10\x04\x12\f\n" +
-	"\bUserStat\x10\x052\x88\v\n" +
+	"\bUserStat\x10\x052\xda\v\n" +
 	"\vNodeService\x126\n" +
 	"\x05Start\x12\x10.service.Backend\x1a\x19.service.BaseInfoResponse\"\x00\x12(\n" +
 	"\x04Stop\x12\x0e.service.Empty\x1a\x0e.service.Empty\"\x00\x120\n" +
@@ -2732,7 +3009,8 @@ const file_common_service_proto_rawDesc = "" +
 	"\x18GetUserOnlineIpListStats\x12\x14.service.StatRequest\x1a\".service.StatsOnlineIpListResponse\"\x00\x12-\n" +
 	"\bSyncUser\x12\r.service.User\x1a\x0e.service.Empty\"\x00(\x01\x12-\n" +
 	"\tSyncUsers\x12\x0e.service.Users\x1a\x0e.service.Empty\"\x00\x12;\n" +
-	"\x10SyncUsersChunked\x12\x13.service.UsersChunk\x1a\x0e.service.Empty\"\x00(\x01\x12C\n" +
+	"\x10SyncUsersChunked\x12\x13.service.UsersChunk\x1a\x0e.service.Empty\"\x00(\x01\x12P\n" +
+	"\rSetUserSpeeds\x12\x1d.service.SetUserSpeedsRequest\x1a\x1e.service.SetUserSpeedsResponse\"\x00\x12C\n" +
 	"\x10ListRoutingRules\x12\x0e.service.Empty\x1a\x1d.service.RoutingRulesResponse\"\x00\x12P\n" +
 	"\x0fGetBalancerInfo\x12\x1c.service.BalancerInfoRequest\x1a\x1d.service.BalancerInfoResponse\"\x00\x12>\n" +
 	"\tTestRoute\x12\x19.service.TestRouteRequest\x1a\x14.service.RouteResult\"\x00\x12B\n" +
@@ -2753,7 +3031,7 @@ func file_common_service_proto_rawDescGZIP() []byte {
 }
 
 var file_common_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_common_service_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
+var file_common_service_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
 var file_common_service_proto_goTypes = []any{
 	(BackendType)(0),                      // 0: service.BackendType
 	(StatType)(0),                         // 1: service.StatType
@@ -2786,26 +3064,30 @@ var file_common_service_proto_goTypes = []any{
 	(*User)(nil),                          // 28: service.User
 	(*Users)(nil),                         // 29: service.Users
 	(*UsersChunk)(nil),                    // 30: service.UsersChunk
-	(*RoutingRule)(nil),                   // 31: service.RoutingRule
-	(*RoutingRulesResponse)(nil),          // 32: service.RoutingRulesResponse
-	(*BalancerInfoRequest)(nil),           // 33: service.BalancerInfoRequest
-	(*BalancerInfoResponse)(nil),          // 34: service.BalancerInfoResponse
-	(*TestRouteRequest)(nil),              // 35: service.TestRouteRequest
-	(*RouteResult)(nil),                   // 36: service.RouteResult
-	(*AddRoutingRuleRequest)(nil),         // 37: service.AddRoutingRuleRequest
-	(*RemoveBackendRequest)(nil),          // 38: service.RemoveBackendRequest
-	(*BackendList)(nil),                   // 39: service.BackendList
-	(*RemoveRoutingRuleRequest)(nil),      // 40: service.RemoveRoutingRuleRequest
-	(*OverrideBalancerTargetRequest)(nil), // 41: service.OverrideBalancerTargetRequest
-	nil,                                   // 42: service.StatsOnlineIpListResponse.IpsEntry
-	nil,                                   // 43: service.TestRouteRequest.AttributesEntry
+	(*SpeedEntry)(nil),                    // 31: service.SpeedEntry
+	(*SetUserSpeedsRequest)(nil),          // 32: service.SetUserSpeedsRequest
+	(*SpeedRejection)(nil),                // 33: service.SpeedRejection
+	(*SetUserSpeedsResponse)(nil),         // 34: service.SetUserSpeedsResponse
+	(*RoutingRule)(nil),                   // 35: service.RoutingRule
+	(*RoutingRulesResponse)(nil),          // 36: service.RoutingRulesResponse
+	(*BalancerInfoRequest)(nil),           // 37: service.BalancerInfoRequest
+	(*BalancerInfoResponse)(nil),          // 38: service.BalancerInfoResponse
+	(*TestRouteRequest)(nil),              // 39: service.TestRouteRequest
+	(*RouteResult)(nil),                   // 40: service.RouteResult
+	(*AddRoutingRuleRequest)(nil),         // 41: service.AddRoutingRuleRequest
+	(*RemoveBackendRequest)(nil),          // 42: service.RemoveBackendRequest
+	(*BackendList)(nil),                   // 43: service.BackendList
+	(*RemoveRoutingRuleRequest)(nil),      // 44: service.RemoveRoutingRuleRequest
+	(*OverrideBalancerTargetRequest)(nil), // 45: service.OverrideBalancerTargetRequest
+	nil,                                   // 46: service.StatsOnlineIpListResponse.IpsEntry
+	nil,                                   // 47: service.TestRouteRequest.AttributesEntry
 }
 var file_common_service_proto_depIdxs = []int32{
 	0,  // 0: service.Backend.type:type_name -> service.BackendType
 	28, // 1: service.Backend.users:type_name -> service.User
 	6,  // 2: service.StatResponse.stats:type_name -> service.Stat
 	1,  // 3: service.StatRequest.type:type_name -> service.StatType
-	42, // 4: service.StatsOnlineIpListResponse.ips:type_name -> service.StatsOnlineIpListResponse.IpsEntry
+	46, // 4: service.StatsOnlineIpListResponse.ips:type_name -> service.StatsOnlineIpListResponse.IpsEntry
 	11, // 5: service.LatencyResponse.latencies:type_name -> service.Latency
 	16, // 6: service.Proxy.vmess:type_name -> service.Vmess
 	17, // 7: service.Proxy.vless:type_name -> service.Vless
@@ -2821,59 +3103,63 @@ var file_common_service_proto_depIdxs = []int32{
 	27, // 17: service.User.proxies:type_name -> service.Proxy
 	28, // 18: service.Users.users:type_name -> service.User
 	28, // 19: service.UsersChunk.users:type_name -> service.User
-	31, // 20: service.RoutingRulesResponse.rules:type_name -> service.RoutingRule
-	43, // 21: service.TestRouteRequest.attributes:type_name -> service.TestRouteRequest.AttributesEntry
-	0,  // 22: service.RemoveBackendRequest.type:type_name -> service.BackendType
-	0,  // 23: service.BackendList.types:type_name -> service.BackendType
-	4,  // 24: service.NodeService.Start:input_type -> service.Backend
-	2,  // 25: service.NodeService.Stop:input_type -> service.Empty
-	4,  // 26: service.NodeService.AddBackend:input_type -> service.Backend
-	38, // 27: service.NodeService.RemoveBackend:input_type -> service.RemoveBackendRequest
-	2,  // 28: service.NodeService.ListBackends:input_type -> service.Empty
-	2,  // 29: service.NodeService.GetBaseInfo:input_type -> service.Empty
-	2,  // 30: service.NodeService.GetLogs:input_type -> service.Empty
-	2,  // 31: service.NodeService.GetSystemStats:input_type -> service.Empty
-	2,  // 32: service.NodeService.GetBackendStats:input_type -> service.Empty
-	8,  // 33: service.NodeService.GetStats:input_type -> service.StatRequest
-	12, // 34: service.NodeService.GetOutboundsLatency:input_type -> service.LatencyRequest
-	8,  // 35: service.NodeService.GetUserOnlineStats:input_type -> service.StatRequest
-	8,  // 36: service.NodeService.GetUserOnlineIpListStats:input_type -> service.StatRequest
-	28, // 37: service.NodeService.SyncUser:input_type -> service.User
-	29, // 38: service.NodeService.SyncUsers:input_type -> service.Users
-	30, // 39: service.NodeService.SyncUsersChunked:input_type -> service.UsersChunk
-	2,  // 40: service.NodeService.ListRoutingRules:input_type -> service.Empty
-	33, // 41: service.NodeService.GetBalancerInfo:input_type -> service.BalancerInfoRequest
-	35, // 42: service.NodeService.TestRoute:input_type -> service.TestRouteRequest
-	37, // 43: service.NodeService.AddRoutingRule:input_type -> service.AddRoutingRuleRequest
-	40, // 44: service.NodeService.RemoveRoutingRule:input_type -> service.RemoveRoutingRuleRequest
-	41, // 45: service.NodeService.OverrideBalancerTarget:input_type -> service.OverrideBalancerTargetRequest
-	3,  // 46: service.NodeService.Start:output_type -> service.BaseInfoResponse
-	2,  // 47: service.NodeService.Stop:output_type -> service.Empty
-	2,  // 48: service.NodeService.AddBackend:output_type -> service.Empty
-	2,  // 49: service.NodeService.RemoveBackend:output_type -> service.Empty
-	39, // 50: service.NodeService.ListBackends:output_type -> service.BackendList
-	3,  // 51: service.NodeService.GetBaseInfo:output_type -> service.BaseInfoResponse
-	5,  // 52: service.NodeService.GetLogs:output_type -> service.Log
-	15, // 53: service.NodeService.GetSystemStats:output_type -> service.SystemStatsResponse
-	14, // 54: service.NodeService.GetBackendStats:output_type -> service.BackendStatsResponse
-	7,  // 55: service.NodeService.GetStats:output_type -> service.StatResponse
-	13, // 56: service.NodeService.GetOutboundsLatency:output_type -> service.LatencyResponse
-	9,  // 57: service.NodeService.GetUserOnlineStats:output_type -> service.OnlineStatResponse
-	10, // 58: service.NodeService.GetUserOnlineIpListStats:output_type -> service.StatsOnlineIpListResponse
-	2,  // 59: service.NodeService.SyncUser:output_type -> service.Empty
-	2,  // 60: service.NodeService.SyncUsers:output_type -> service.Empty
-	2,  // 61: service.NodeService.SyncUsersChunked:output_type -> service.Empty
-	32, // 62: service.NodeService.ListRoutingRules:output_type -> service.RoutingRulesResponse
-	34, // 63: service.NodeService.GetBalancerInfo:output_type -> service.BalancerInfoResponse
-	36, // 64: service.NodeService.TestRoute:output_type -> service.RouteResult
-	2,  // 65: service.NodeService.AddRoutingRule:output_type -> service.Empty
-	2,  // 66: service.NodeService.RemoveRoutingRule:output_type -> service.Empty
-	2,  // 67: service.NodeService.OverrideBalancerTarget:output_type -> service.Empty
-	46, // [46:68] is the sub-list for method output_type
-	24, // [24:46] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	31, // 20: service.SetUserSpeedsRequest.entries:type_name -> service.SpeedEntry
+	33, // 21: service.SetUserSpeedsResponse.rejected:type_name -> service.SpeedRejection
+	35, // 22: service.RoutingRulesResponse.rules:type_name -> service.RoutingRule
+	47, // 23: service.TestRouteRequest.attributes:type_name -> service.TestRouteRequest.AttributesEntry
+	0,  // 24: service.RemoveBackendRequest.type:type_name -> service.BackendType
+	0,  // 25: service.BackendList.types:type_name -> service.BackendType
+	4,  // 26: service.NodeService.Start:input_type -> service.Backend
+	2,  // 27: service.NodeService.Stop:input_type -> service.Empty
+	4,  // 28: service.NodeService.AddBackend:input_type -> service.Backend
+	42, // 29: service.NodeService.RemoveBackend:input_type -> service.RemoveBackendRequest
+	2,  // 30: service.NodeService.ListBackends:input_type -> service.Empty
+	2,  // 31: service.NodeService.GetBaseInfo:input_type -> service.Empty
+	2,  // 32: service.NodeService.GetLogs:input_type -> service.Empty
+	2,  // 33: service.NodeService.GetSystemStats:input_type -> service.Empty
+	2,  // 34: service.NodeService.GetBackendStats:input_type -> service.Empty
+	8,  // 35: service.NodeService.GetStats:input_type -> service.StatRequest
+	12, // 36: service.NodeService.GetOutboundsLatency:input_type -> service.LatencyRequest
+	8,  // 37: service.NodeService.GetUserOnlineStats:input_type -> service.StatRequest
+	8,  // 38: service.NodeService.GetUserOnlineIpListStats:input_type -> service.StatRequest
+	28, // 39: service.NodeService.SyncUser:input_type -> service.User
+	29, // 40: service.NodeService.SyncUsers:input_type -> service.Users
+	30, // 41: service.NodeService.SyncUsersChunked:input_type -> service.UsersChunk
+	32, // 42: service.NodeService.SetUserSpeeds:input_type -> service.SetUserSpeedsRequest
+	2,  // 43: service.NodeService.ListRoutingRules:input_type -> service.Empty
+	37, // 44: service.NodeService.GetBalancerInfo:input_type -> service.BalancerInfoRequest
+	39, // 45: service.NodeService.TestRoute:input_type -> service.TestRouteRequest
+	41, // 46: service.NodeService.AddRoutingRule:input_type -> service.AddRoutingRuleRequest
+	44, // 47: service.NodeService.RemoveRoutingRule:input_type -> service.RemoveRoutingRuleRequest
+	45, // 48: service.NodeService.OverrideBalancerTarget:input_type -> service.OverrideBalancerTargetRequest
+	3,  // 49: service.NodeService.Start:output_type -> service.BaseInfoResponse
+	2,  // 50: service.NodeService.Stop:output_type -> service.Empty
+	2,  // 51: service.NodeService.AddBackend:output_type -> service.Empty
+	2,  // 52: service.NodeService.RemoveBackend:output_type -> service.Empty
+	43, // 53: service.NodeService.ListBackends:output_type -> service.BackendList
+	3,  // 54: service.NodeService.GetBaseInfo:output_type -> service.BaseInfoResponse
+	5,  // 55: service.NodeService.GetLogs:output_type -> service.Log
+	15, // 56: service.NodeService.GetSystemStats:output_type -> service.SystemStatsResponse
+	14, // 57: service.NodeService.GetBackendStats:output_type -> service.BackendStatsResponse
+	7,  // 58: service.NodeService.GetStats:output_type -> service.StatResponse
+	13, // 59: service.NodeService.GetOutboundsLatency:output_type -> service.LatencyResponse
+	9,  // 60: service.NodeService.GetUserOnlineStats:output_type -> service.OnlineStatResponse
+	10, // 61: service.NodeService.GetUserOnlineIpListStats:output_type -> service.StatsOnlineIpListResponse
+	2,  // 62: service.NodeService.SyncUser:output_type -> service.Empty
+	2,  // 63: service.NodeService.SyncUsers:output_type -> service.Empty
+	2,  // 64: service.NodeService.SyncUsersChunked:output_type -> service.Empty
+	34, // 65: service.NodeService.SetUserSpeeds:output_type -> service.SetUserSpeedsResponse
+	36, // 66: service.NodeService.ListRoutingRules:output_type -> service.RoutingRulesResponse
+	38, // 67: service.NodeService.GetBalancerInfo:output_type -> service.BalancerInfoResponse
+	40, // 68: service.NodeService.TestRoute:output_type -> service.RouteResult
+	2,  // 69: service.NodeService.AddRoutingRule:output_type -> service.Empty
+	2,  // 70: service.NodeService.RemoveRoutingRule:output_type -> service.Empty
+	2,  // 71: service.NodeService.OverrideBalancerTarget:output_type -> service.Empty
+	49, // [49:72] is the sub-list for method output_type
+	26, // [26:49] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_common_service_proto_init() }
@@ -2887,7 +3173,7 @@ func file_common_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_common_service_proto_rawDesc), len(file_common_service_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   42,
+			NumMessages:   46,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

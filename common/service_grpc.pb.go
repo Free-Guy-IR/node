@@ -35,6 +35,7 @@ const (
 	NodeService_SyncUser_FullMethodName                 = "/service.NodeService/SyncUser"
 	NodeService_SyncUsers_FullMethodName                = "/service.NodeService/SyncUsers"
 	NodeService_SyncUsersChunked_FullMethodName         = "/service.NodeService/SyncUsersChunked"
+	NodeService_SetUserSpeeds_FullMethodName            = "/service.NodeService/SetUserSpeeds"
 	NodeService_ListRoutingRules_FullMethodName         = "/service.NodeService/ListRoutingRules"
 	NodeService_GetBalancerInfo_FullMethodName          = "/service.NodeService/GetBalancerInfo"
 	NodeService_TestRoute_FullMethodName                = "/service.NodeService/TestRoute"
@@ -65,6 +66,7 @@ type NodeServiceClient interface {
 	SyncUser(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[User, Empty], error)
 	SyncUsers(ctx context.Context, in *Users, opts ...grpc.CallOption) (*Empty, error)
 	SyncUsersChunked(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[UsersChunk, Empty], error)
+	SetUserSpeeds(ctx context.Context, in *SetUserSpeedsRequest, opts ...grpc.CallOption) (*SetUserSpeedsResponse, error)
 	ListRoutingRules(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*RoutingRulesResponse, error)
 	GetBalancerInfo(ctx context.Context, in *BalancerInfoRequest, opts ...grpc.CallOption) (*BalancerInfoResponse, error)
 	TestRoute(ctx context.Context, in *TestRouteRequest, opts ...grpc.CallOption) (*RouteResult, error)
@@ -256,6 +258,16 @@ func (c *nodeServiceClient) SyncUsersChunked(ctx context.Context, opts ...grpc.C
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type NodeService_SyncUsersChunkedClient = grpc.ClientStreamingClient[UsersChunk, Empty]
 
+func (c *nodeServiceClient) SetUserSpeeds(ctx context.Context, in *SetUserSpeedsRequest, opts ...grpc.CallOption) (*SetUserSpeedsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetUserSpeedsResponse)
+	err := c.cc.Invoke(ctx, NodeService_SetUserSpeeds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *nodeServiceClient) ListRoutingRules(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*RoutingRulesResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RoutingRulesResponse)
@@ -338,6 +350,7 @@ type NodeServiceServer interface {
 	SyncUser(grpc.ClientStreamingServer[User, Empty]) error
 	SyncUsers(context.Context, *Users) (*Empty, error)
 	SyncUsersChunked(grpc.ClientStreamingServer[UsersChunk, Empty]) error
+	SetUserSpeeds(context.Context, *SetUserSpeedsRequest) (*SetUserSpeedsResponse, error)
 	ListRoutingRules(context.Context, *Empty) (*RoutingRulesResponse, error)
 	GetBalancerInfo(context.Context, *BalancerInfoRequest) (*BalancerInfoResponse, error)
 	TestRoute(context.Context, *TestRouteRequest) (*RouteResult, error)
@@ -401,6 +414,9 @@ func (UnimplementedNodeServiceServer) SyncUsers(context.Context, *Users) (*Empty
 }
 func (UnimplementedNodeServiceServer) SyncUsersChunked(grpc.ClientStreamingServer[UsersChunk, Empty]) error {
 	return status.Error(codes.Unimplemented, "method SyncUsersChunked not implemented")
+}
+func (UnimplementedNodeServiceServer) SetUserSpeeds(context.Context, *SetUserSpeedsRequest) (*SetUserSpeedsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetUserSpeeds not implemented")
 }
 func (UnimplementedNodeServiceServer) ListRoutingRules(context.Context, *Empty) (*RoutingRulesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRoutingRules not implemented")
@@ -700,6 +716,24 @@ func _NodeService_SyncUsersChunked_Handler(srv interface{}, stream grpc.ServerSt
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type NodeService_SyncUsersChunkedServer = grpc.ClientStreamingServer[UsersChunk, Empty]
 
+func _NodeService_SetUserSpeeds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetUserSpeedsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).SetUserSpeeds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_SetUserSpeeds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).SetUserSpeeds(ctx, req.(*SetUserSpeedsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _NodeService_ListRoutingRules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(Empty)
 	if err := dec(in); err != nil {
@@ -866,6 +900,10 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SyncUsers",
 			Handler:    _NodeService_SyncUsers_Handler,
+		},
+		{
+			MethodName: "SetUserSpeeds",
+			Handler:    _NodeService_SetUserSpeeds_Handler,
 		},
 		{
 			MethodName: "ListRoutingRules",
