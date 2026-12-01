@@ -21,6 +21,7 @@ type fakeSpeedBackend struct {
 	failures  []error
 	supported bool
 	refused   bool
+	core      *speedcap.Store
 }
 
 func (f *fakeSpeedBackend) Started() bool   { return true }
@@ -37,6 +38,12 @@ func (f *fakeSpeedBackend) PushSpeedCaps(_ context.Context, change speedcap.Chan
 	}
 	f.supported = true
 	f.pushes = append(f.pushes, change)
+	if f.core != nil {
+		request := speedcap.Request{Entries: change.Entries, ReplaceAll: change.ReplaceAll, Snapshot: change.Snapshot}
+		if _, err := f.core.Apply(context.Background(), request, func(context.Context, speedcap.Change) error { return nil }); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -134,5 +141,36 @@ func TestSpeedCapResponseCarriesRejectionsAndTheHighWater(t *testing.T) {
 	stale, err := c.ApplyUserSpeeds(context.Background(), speedEntryRequest("13", 1, 2))
 	if err != nil || len(stale.GetRejected()) != 0 || stale.GetHighWater() != 57 {
 		t.Fatalf("a stale entry answered %v, %v; want a quiet success with high water 57", stale, err)
+	}
+}
+
+func TestARetryAfterAFailedCoreApplyIsAppliedAndNotStale(t *testing.T) {
+	fake := &fakeSpeedBackend{failures: []error{errors.New("connection refused")}, core: speedcap.NewMemoryStore()}
+	c := speedController(t, fake, common.BackendType_XRAY)
+
+	_, err := c.ApplyUserSpeeds(context.Background(), speedEntryRequest("12", 10_000_000, 1))
+	requireCode(t, err, codes.Unavailable)
+
+	response, err := c.ApplyUserSpeeds(context.Background(), speedEntryRequest("12", 10_000_000, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.GetStale()) != 0 {
+		t.Fatalf("the retry of a change the core missed answered stale %v", response.GetStale())
+	}
+	core := fake.core.State().Entries
+	if len(core) != 1 || core[0].Email != "12" || core[0].Down != 10_000_000 {
+		t.Fatalf("the core holds %+v after the retry, want 12 capped at 10 Mbit/s", core)
+	}
+
+	response, err = c.ApplyUserSpeeds(context.Background(), speedEntryRequest("12", 20_000_000, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.GetStale()) != 1 || response.GetStale()[0] != "12" {
+		t.Fatalf("an equal revision with another cap answered stale %v, want [12]", response.GetStale())
+	}
+	if core := fake.core.State().Entries; core[0].Down != 10_000_000 {
+		t.Fatalf("an equal revision with another cap changed the core to %+v", core)
 	}
 }

@@ -148,6 +148,12 @@ type plan struct {
 }
 
 func (s *Store) plan(request Request) plan {
+	p := s.planChanges(request)
+	p.markStale(request.Entries)
+	return p
+}
+
+func (s *Store) planChanges(request Request) plan {
 	p := plan{floor: s.floor, records: make(map[string]record, len(s.records))}
 	for key, rec := range s.records {
 		p.records[key] = rec
@@ -156,8 +162,6 @@ func (s *Store) plan(request Request) plan {
 
 	touched := make(map[string]struct{})
 	listed := make(map[string]struct{})
-	applied := make(map[string]struct{})
-	var stale []Entry
 	for _, entry := range request.Entries {
 		key := Normalize(entry.Email)
 		if request.ReplaceAll && key != "" {
@@ -169,10 +173,8 @@ func (s *Store) plan(request Request) plan {
 		}
 		stored, known := p.records[key]
 		if ignored || !accepts(stored.revision, entry.Revision, p.floor, request.ReplaceAll, request.Snapshot) {
-			stale = append(stale, entry)
 			continue
 		}
-		applied[key] = struct{}{}
 		revision := entry.Revision
 		if request.ReplaceAll {
 			revision = max(revision, request.Snapshot)
@@ -185,17 +187,6 @@ func (s *Store) plan(request Request) plan {
 		touched[key] = struct{}{}
 	}
 
-	reported := make(map[string]struct{}, len(stale))
-	for _, entry := range stale {
-		key := Normalize(entry.Email)
-		_, wasApplied := applied[key]
-		_, seen := reported[key]
-		if wasApplied || seen {
-			continue
-		}
-		reported[key] = struct{}{}
-		p.stale = append(p.stale, entry.Email)
-	}
 	if ignored {
 		return p
 	}
@@ -224,6 +215,23 @@ func (s *Store) plan(request Request) plan {
 	}
 	sort.Strings(p.changed)
 	return p
+}
+
+func (p *plan) markStale(entries []Entry) {
+	reported := make(map[string]struct{})
+	for _, entry := range entries {
+		if invalidReason(entry) != "" {
+			continue
+		}
+		key := Normalize(entry.Email)
+		if _, seen := reported[key]; seen {
+			continue
+		}
+		if current := p.records[key]; current.down != entry.Down || current.up != entry.Up {
+			reported[key] = struct{}{}
+			p.stale = append(p.stale, entry.Email)
+		}
+	}
 }
 
 func stateOf(floor uint64, records map[string]record) State {

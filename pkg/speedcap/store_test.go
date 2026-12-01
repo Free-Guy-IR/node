@@ -346,19 +346,27 @@ func TestMarkDirtyMakesTheNextChangeResendEverything(t *testing.T) {
 	requireCoreMatches(t, s, core)
 }
 
-func TestStaleNamesEveryValidEntryTheNodeDidNotApply(t *testing.T) {
+func TestStaleNamesEveryEntryWhoseCapIsNotInForce(t *testing.T) {
 	s, core := newSyncedStore(t)
 	apply(t, s, core, diff(e("x", 10_000_000, 0, 5)))
 
 	outcome := apply(t, s, core, diff(e("x", 99_000_000, 0, 5), e("y", 10_000_000, 0, 6)))
 	if !reflect.DeepEqual(outcome.Stale, []string{"x"}) {
-		t.Fatalf("an equal revision answered stale %v, want [x]", outcome.Stale)
+		t.Fatalf("an equal revision with another cap answered stale %v, want [x]", outcome.Stale)
+	}
+	outcome = apply(t, s, core, diff(e("x", 10_000_000, 0, 5)))
+	if len(outcome.Stale) != 0 {
+		t.Fatalf("an equal revision with the cap in force answered stale %v", outcome.Stale)
 	}
 
 	apply(t, s, core, snapshot(20, e("x", 10_000_000, 0, 5), e("y", 10_000_000, 0, 6)))
 	outcome = apply(t, s, core, diff(e("z", 10_000_000, 0, 19), e("w", 10_000_000, 0, 21)))
 	if !reflect.DeepEqual(outcome.Stale, []string{"z"}) {
 		t.Fatalf("a diff the floor covers answered stale %v, want [z]", outcome.Stale)
+	}
+	outcome = apply(t, s, core, diff(e("z", 0, 0, 19), e("x", 10_000_000, 0, 3)))
+	if len(outcome.Stale) != 0 {
+		t.Fatalf("older entries whose caps are already in force answered stale %v", outcome.Stale)
 	}
 
 	apply(t, s, core, diff(e("x", 30_000_000, 0, 25)))
@@ -368,14 +376,14 @@ func TestStaleNamesEveryValidEntryTheNodeDidNotApply(t *testing.T) {
 	}
 	requireCap(t, s, "x", 30_000_000)
 
-	outcome = apply(t, s, core, snapshot(21, e("x", 1, 0, 1), e("y", 1, 0, 1), e("", 1, 0, 1)))
-	if !reflect.DeepEqual(outcome.Stale, []string{"x", "y"}) || len(outcome.Rejected) != 1 {
-		t.Fatalf("a snapshot below the floor answered stale %v and rejected %v, want every valid listed email stale and the invalid one rejected", outcome.Stale, outcome.Rejected)
+	outcome = apply(t, s, core, snapshot(21, e("x", 30_000_000, 0, 1), e("y", 1, 0, 1), e("", 1, 0, 1)))
+	if !reflect.DeepEqual(outcome.Stale, []string{"y"}) || len(outcome.Rejected) != 1 {
+		t.Fatalf("a snapshot below the floor answered stale %v and rejected %v, want only the entry whose cap differs stale and the invalid one rejected", outcome.Stale, outcome.Rejected)
 	}
 
-	outcome = apply(t, s, core, diff(e("v", 10_000_000, 0, 40), e("v", 5_000_000, 0, 39)))
+	outcome = apply(t, s, core, diff(e("v", 10_000_000, 0, 40)))
 	if len(outcome.Stale) != 0 {
-		t.Fatalf("an email the request applied was also reported stale: %v", outcome.Stale)
+		t.Fatalf("an applied entry was reported stale: %v", outcome.Stale)
 	}
 	requireCap(t, s, "v", 10_000_000)
 	requireCoreMatches(t, s, core)
