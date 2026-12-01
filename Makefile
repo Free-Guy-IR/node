@@ -310,7 +310,7 @@ test_xray_patches:
 	cd "$(XRAY_SRC)" && CGO_ENABLED=1 GOTOOLCHAIN=local $(GO_TEST_VISIBLE) -race -count=3 -timeout 300s -run 'TestCloseWithPacketInFlightDoesNotPanic|TestProcessAfterCloseDoesNotPanic|TestProcessWhileClosingDoesNotRaceOrPanic|TestAClosedHandlerNeverBuildsANewTunnel|TestProcessTCPWhileClosingDoesNotRaceOrPanic|TestADialAfterCloseUsesTheTunnelProcessTookUnderTheLock|TestClosingABindTwiceDoesNotPanic' ./proxy/wireguard/ ./proxy/wireguard/gvisortun/
 	cd "$(XRAY_SRC)" && CGO_ENABLED=1 GOTOOLCHAIN=local $(GO_TEST_VISIBLE) -race -count=1 -timeout 600s ./app/proxyman/speedcap/...
 	cd "$(XRAY_SRC)" && CGO_ENABLED=1 GOTOOLCHAIN=local $(GO_TEST_VISIBLE) -race -count=1 -run 'TestWrapLinkCapsTheUserAndKeepsTheStatsWriterOutermost' ./app/dispatcher/
-	cd "$(XRAY_SRC)" && GOTOOLCHAIN=local $(GO_TEST_VISIBLE) -race=false -count=1 -timeout 900s -run 'TestSpeedCap' ./testing/scenarios/
+	cd "$(XRAY_SRC)" && CGO_ENABLED=1 GOTOOLCHAIN=local $(GO_TEST_VISIBLE) -race -count=1 -timeout 900s -run 'TestSpeedCap' ./testing/scenarios/
 
 install_wg: update_os
 ifeq ($(UNAME_S),Linux)

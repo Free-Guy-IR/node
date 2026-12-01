@@ -1779,10 +1779,10 @@ index dbd81d6..043fb18 100644
  	if err := buf.Copy(reader, writer, buf.UpdateActivity(timer), buf.AddToStatCounter(readCounter)); err != nil {
 diff --git a/testing/scenarios/speedcap_test.go b/testing/scenarios/speedcap_test.go
 new file mode 100644
-index 0000000..a91ff89
+index 0000000..b86cdb8
 --- /dev/null
 +++ b/testing/scenarios/speedcap_test.go
-@@ -0,0 +1,731 @@
+@@ -0,0 +1,746 @@
 +package scenarios
 +
 +import (
@@ -2092,15 +2092,30 @@ index 0000000..a91ff89
 +	return true
 +}
 +
++var (
++	speedCapBuildOnce sync.Once
++	speedCapBuilt     string
++	speedCapBuildErr  error
++)
++
 +func speedCapBinary(t *testing.T) string {
 +	t.Helper()
 +	if path := os.Getenv("XRAY_SPEEDCAP_BINARY"); path != "" {
 +		return path
 +	}
-+	if err := BuildXray(); err != nil {
-+		t.Fatal(err)
++	speedCapBuildOnce.Do(func() {
++		genTestBinaryPath()
++		speedCapBuilt = testBinaryPath + "-speedcap"
++		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -buildid=", "-o", speedCapBuilt, GetSourcePath())
++		cmd.Env = append(os.Environ(), "GOFLAGS=", "CGO_ENABLED=0")
++		if output, err := cmd.CombinedOutput(); err != nil {
++			speedCapBuildErr = fmt.Errorf("building the xray binary the scenarios run: %v: %s", err, output)
++		}
++	})
++	if speedCapBuildErr != nil {
++		t.Fatal(speedCapBuildErr)
 +	}
-+	return testBinaryPath
++	return speedCapBuilt
 +}
 +
 +func startCapturedXray(t *testing.T, config *core.Config, env ...string) *lockedBuffer {
