@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,7 +70,9 @@ type Store struct {
 	path    string
 	floor   uint64
 	records map[string]record
-	dirty   bool
+	failed  bool
+	synced  uint64
+	epoch   atomic.Uint64
 }
 
 func Normalize(email string) string {
@@ -77,7 +80,24 @@ func Normalize(email string) string {
 }
 
 func NewMemoryStore() *Store {
-	return &Store{records: make(map[string]record), dirty: true}
+	s := &Store{records: make(map[string]record)}
+	s.epoch.Store(1)
+	return s
+}
+
+func (s *Store) dirtyLocked() bool {
+	return s.failed || s.epoch.Load() != s.synced
+}
+
+func (s *Store) pushLocked(ctx context.Context, change Change, push PushFunc) error {
+	epoch := s.epoch.Load()
+	if err := push(ctx, change); err != nil {
+		s.failed = true
+		return err
+	}
+	s.failed = false
+	s.synced = epoch
+	return nil
 }
 
 func Open(path string) *Store {
@@ -322,18 +342,17 @@ func (s *Store) Apply(ctx context.Context, request Request, push PushFunc) (Outc
 	}
 	outcome.HighWater = highWater(s.floor, s.records)
 
-	if len(p.changed) == 0 && !s.dirty {
+	dirty := s.dirtyLocked()
+	if len(p.changed) == 0 && !dirty {
 		return outcome, nil
 	}
 	change := s.mirrorLocked()
-	if !s.dirty && !request.ReplaceAll {
+	if !dirty && !request.ReplaceAll {
 		change = s.diffLocked(p.changed)
 	}
-	if err := push(ctx, change); err != nil {
-		s.dirty = true
+	if err := s.pushLocked(ctx, change, push); err != nil {
 		return outcome, err
 	}
-	s.dirty = false
 	outcome.Pushed = true
 	return outcome, nil
 }
@@ -341,27 +360,20 @@ func (s *Store) Apply(ctx context.Context, request Request, push PushFunc) (Outc
 func (s *Store) Sync(ctx context.Context, push PushFunc) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := push(ctx, s.mirrorLocked()); err != nil {
-		s.dirty = true
-		return err
-	}
-	s.dirty = false
-	return nil
+	return s.pushLocked(ctx, s.mirrorLocked(), push)
 }
 
 func (s *Store) MarkDirty() {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	s.dirty = true
-	s.mu.Unlock()
+	s.epoch.Add(1)
 }
 
 func (s *Store) Dirty() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.dirty
+	return s.dirtyLocked()
 }
 
 func (s *Store) State() State {

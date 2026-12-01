@@ -52,11 +52,11 @@ func (x *Xray) RefusesSpeedCaps() bool {
 	return x.speedCapSupport.Load() == speedCapUnsupported
 }
 
-func (x *Xray) syncSpeedCaps() {
+func (x *Xray) syncSpeedCaps(ctx context.Context) {
 	if x.speedCaps == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), speedCapPushTimeout)
+	ctx, cancel := context.WithTimeout(ctx, speedCapPushTimeout)
 	defer cancel()
 	if err := x.speedCaps.Sync(ctx, x.PushSpeedCaps); err != nil && !errors.Is(err, api.ErrSpeedCapUnsupported) {
 		log.Printf("speed caps were not pushed to the started xray core, the next speed change pushes them again: %v", err)

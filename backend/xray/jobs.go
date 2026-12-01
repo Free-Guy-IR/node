@@ -71,7 +71,7 @@ func (x *Xray) checkXrayStatus(baseCtx context.Context) error {
 
 			if err == nil {
 				x.core.SwitchToRuntimeLogPhase()
-				x.syncSpeedCaps()
+				x.syncSpeedCaps(baseCtx)
 				return nil // API check successful
 			}
 

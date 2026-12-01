@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 type recordingCore struct {
@@ -416,4 +417,66 @@ func TestStaleComparesTheUploadCapToo(t *testing.T) {
 	if len(outcome.Stale) != 0 {
 		t.Fatalf("an equal revision with both caps in force answered stale %v", outcome.Stale)
 	}
+}
+
+func TestMarkDirtyDoesNotWaitBehindAHungPush(t *testing.T) {
+	s := NewMemoryStore()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	pushing := make(chan struct{})
+	hung := func(ctx context.Context, _ Change) error {
+		close(pushing)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = s.Apply(ctx, diff(e("12", 1_000_000, 0, 1)), hung)
+	}()
+	<-pushing
+	marked := make(chan time.Duration, 1)
+	go func() {
+		begin := time.Now()
+		s.MarkDirty()
+		marked <- time.Since(begin)
+	}()
+	select {
+	case waited := <-marked:
+		if waited > 100*time.Millisecond {
+			t.Fatalf("MarkDirty waited %s behind a hung core push", waited)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("MarkDirty waited behind a hung core push")
+	}
+	<-done
+}
+
+func TestARestartDuringAPushLeavesTheStoreDirty(t *testing.T) {
+	s, core := newSyncedStore(t)
+	restartsMidPush := func(ctx context.Context, change Change) error {
+		s.MarkDirty()
+		return core.push(ctx, change)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Apply(context.Background(), diff(e("12", 1_000_000, 0, 1)), restartsMidPush)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a core restart during a push deadlocked the store")
+	}
+	if !s.Dirty() {
+		t.Fatal("a core that restarted during the push is taken as caught up")
+	}
+	apply(t, s, core, diff(e("13", 2_000_000, 0, 2)))
+	if !core.last().ReplaceAll {
+		t.Fatal("the change after a restart during a push did not resend the whole set")
+	}
+	requireCoreMatches(t, s, core)
 }
