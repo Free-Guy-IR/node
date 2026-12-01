@@ -1779,7 +1779,7 @@ index dbd81d6..043fb18 100644
  	if err := buf.Copy(reader, writer, buf.UpdateActivity(timer), buf.AddToStatCounter(readCounter)); err != nil {
 diff --git a/testing/scenarios/speedcap_test.go b/testing/scenarios/speedcap_test.go
 new file mode 100644
-index 0000000..11757bd
+index 0000000..a91ff89
 --- /dev/null
 +++ b/testing/scenarios/speedcap_test.go
 @@ -0,0 +1,731 @@
@@ -1829,8 +1829,8 @@ index 0000000..11757bd
 +	vmessoutbound "github.com/xtls/xray-core/proxy/vmess/outbound"
 +	"github.com/xtls/xray-core/testing/servers/tcp"
 +	"github.com/xtls/xray-core/transport/internet"
-+	"github.com/xtls/xray-core/transport/internet/tls"
 +	transtcp "github.com/xtls/xray-core/transport/internet/tcp"
++	"github.com/xtls/xray-core/transport/internet/tls"
 +	"google.golang.org/grpc"
 +	"google.golang.org/grpc/credentials/insecure"
 +	"google.golang.org/protobuf/encoding/protowire"
