@@ -250,6 +250,26 @@ func TestSpeedCapReachesALiveConnectionWithoutTouchingAccounts(t *testing.T) {
 	requireOpen(t, "uncapped again", alice)
 }
 
+func TestAScopedCapFromTheNodeCoversOnlyTheListedInbound(t *testing.T) {
+	h := startSpeedHarness(t)
+	alice := openProbes(t, h.alicePort, 4)
+
+	elsewhere := capEntry("21", 8_000_000, 1)
+	elsewhere.InboundTags = []string{"another-inbound"}
+	h.apply(speedcap.Request{Entries: []speedcap.Entry{elsewhere}})
+	time.Sleep(time.Second)
+	if got := probesMbps(alice, 3*time.Second); got < 40 {
+		t.Fatalf("alice, capped only on another inbound, carried %.2f Mbit/s", got)
+	}
+
+	here := capEntry("21", 8_000_000, 2)
+	here.InboundTags = []string{"another-inbound", speedCapTag}
+	h.apply(speedcap.Request{Entries: []speedcap.Entry{here}})
+	time.Sleep(2 * time.Second)
+	requireNear(t, "alice once the scope names her inbound", probesMbps(alice, 5*time.Second), 8, 0.10)
+	requireOpen(t, "scoped", alice)
+}
+
 func TestTheCoreFollowsTheNodeThroughADelayedSnapshot(t *testing.T) {
 	h := startSpeedHarness(t)
 	alice := openProbes(t, h.alicePort, 4)

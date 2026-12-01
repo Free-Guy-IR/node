@@ -34,6 +34,10 @@ func SetUserSpeedsOperation(change speedcap.Change) *serial.TypedMessage {
 		item = appendVarintField(item, 2, entry.Down)
 		item = appendVarintField(item, 3, entry.Up)
 		item = appendVarintField(item, 4, entry.Revision)
+		for _, tag := range entry.InboundTags {
+			item = protowire.AppendTag(item, 5, protowire.BytesType)
+			item = protowire.AppendString(item, tag)
+		}
 		value = protowire.AppendTag(value, 1, protowire.BytesType)
 		value = protowire.AppendBytes(value, item)
 	}

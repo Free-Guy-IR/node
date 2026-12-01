@@ -1911,6 +1911,7 @@ type SpeedEntry struct {
 	DownBps       uint64                 `protobuf:"varint,2,opt,name=down_bps,json=downBps,proto3" json:"down_bps,omitempty"`
 	UpBps         uint64                 `protobuf:"varint,3,opt,name=up_bps,json=upBps,proto3" json:"up_bps,omitempty"`
 	Revision      uint64                 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
+	InboundTags   []string               `protobuf:"bytes,5,rep,name=inbound_tags,json=inboundTags,proto3" json:"inbound_tags,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1971,6 +1972,13 @@ func (x *SpeedEntry) GetRevision() uint64 {
 		return x.Revision
 	}
 	return 0
+}
+
+func (x *SpeedEntry) GetInboundTags() []string {
+	if x != nil {
+		return x.InboundTags
+	}
+	return nil
 }
 
 type SetUserSpeedsRequest struct {
@@ -2910,13 +2918,14 @@ const file_common_service_proto_rawDesc = "" +
 	"UsersChunk\x12#\n" +
 	"\x05users\x18\x01 \x03(\v2\r.service.UserR\x05users\x12\x14\n" +
 	"\x05index\x18\x02 \x01(\x04R\x05index\x12\x12\n" +
-	"\x04last\x18\x03 \x01(\bR\x04last\"p\n" +
+	"\x04last\x18\x03 \x01(\bR\x04last\"\x93\x01\n" +
 	"\n" +
 	"SpeedEntry\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12\x19\n" +
 	"\bdown_bps\x18\x02 \x01(\x04R\adownBps\x12\x15\n" +
 	"\x06up_bps\x18\x03 \x01(\x04R\x05upBps\x12\x1a\n" +
-	"\brevision\x18\x04 \x01(\x04R\brevision\"\x93\x01\n" +
+	"\brevision\x18\x04 \x01(\x04R\brevision\x12!\n" +
+	"\finbound_tags\x18\x05 \x03(\tR\vinboundTags\"\x93\x01\n" +
 	"\x14SetUserSpeedsRequest\x12-\n" +
 	"\aentries\x18\x01 \x03(\v2\x13.service.SpeedEntryR\aentries\x12\x1f\n" +
 	"\vreplace_all\x18\x02 \x01(\bR\n" +

@@ -172,13 +172,14 @@ RUN git init -q . \
  && git apply --verbose /patches/xray-per-user-speed-cap.patch \
  && grep -qF "func (op *SetUserSpeedsOperation) ApplyInbound(ctx context.Context, _ inbound.Handler) error {" app/proxyman/speedcap/operation.go \
  && grep -qF "message SetUserSpeedsOperation {" app/proxyman/speedcap/config.proto \
+ && grep -qF "repeated string inbound_tags = 5;" app/proxyman/speedcap/config.proto \
  && grep -qF "FileEnv      = \"XRAY_SPEED_CAP_FILE\"" app/proxyman/speedcap/registry.go \
- && grep -qF "outboundLink.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Downlink, outboundLink.Writer)" app/dispatcher/default.go \
- && grep -qF "inboundLink.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Uplink, inboundLink.Writer)" app/dispatcher/default.go \
- && grep -qF "link.Reader = speedcap.NewReader(ctx, user.Email, link.Reader)" app/dispatcher/default.go \
- && grep -qF "link.Writer = speedcap.NewWriter(ctx, user.Email, speedcap.Downlink, link.Writer)" app/dispatcher/default.go \
- && grep -qF "var splice = inbound.CanSpliceCopy == 1 && !speedcap.CappedUser(inbound.User)" proxy/proxy.go \
- && grep -qF "w, capped, err := spliceUntilCapped(tc, readerConn, inbound.User)" proxy/proxy.go \
+ && grep -qF "outboundLink.Writer = speedcap.NewWriter(ctx, user.Email, sessionInbound.Tag, speedcap.Downlink, outboundLink.Writer)" app/dispatcher/default.go \
+ && grep -qF "inboundLink.Writer = speedcap.NewWriter(ctx, user.Email, sessionInbound.Tag, speedcap.Uplink, inboundLink.Writer)" app/dispatcher/default.go \
+ && grep -qF "link.Reader = speedcap.NewReader(ctx, user.Email, sessionInbound.Tag, link.Reader)" app/dispatcher/default.go \
+ && grep -qF "link.Writer = speedcap.NewWriter(ctx, user.Email, sessionInbound.Tag, speedcap.Downlink, link.Writer)" app/dispatcher/default.go \
+ && grep -qF "var splice = inbound.CanSpliceCopy == 1 && !speedcap.CappedUser(inbound.User, inbound.Tag)" proxy/proxy.go \
+ && grep -qF "w, capped, err := spliceUntilCapped(tc, readerConn, inbound)" proxy/proxy.go \
  && git apply --verbose /patches/xray-pinned-ca-servername.patch \
  && grep -qF 'return errors.New("Pinning CA needs a valid ServerName")' transport/internet/tls/config.go \
  && grep -qF "config := tlsConfig.GetTLSConfig(tls.WithDestination(dest))" transport/internet/grpc/dial.go \

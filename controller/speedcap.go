@@ -34,10 +34,11 @@ func speedRequest(request *common.SetUserSpeedsRequest) speedcap.Request {
 	entries := make([]speedcap.Entry, 0, len(request.GetEntries()))
 	for _, entry := range request.GetEntries() {
 		entries = append(entries, speedcap.Entry{
-			Email:    entry.GetEmail(),
-			Down:     entry.GetDownBps(),
-			Up:       entry.GetUpBps(),
-			Revision: entry.GetRevision(),
+			Email:       entry.GetEmail(),
+			Down:        entry.GetDownBps(),
+			Up:          entry.GetUpBps(),
+			Revision:    entry.GetRevision(),
+			InboundTags: entry.GetInboundTags(),
 		})
 	}
 	return speedcap.Request{Entries: entries, ReplaceAll: request.GetReplaceAll(), Snapshot: request.GetSnapshotRevision()}

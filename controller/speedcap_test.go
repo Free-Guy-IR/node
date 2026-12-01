@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -229,7 +230,7 @@ func requireNodeAndCoreAgree(t *testing.T, c *Controller, fake *fakeSpeedBackend
 		t.Fatalf("the node holds %+v, the core %+v", node, core)
 	}
 	for i := range node.Entries {
-		if node.Entries[i] != core.Entries[i] {
+		if !reflect.DeepEqual(node.Entries[i], core.Entries[i]) {
 			t.Fatalf("the node holds %+v, the core %+v", node, core)
 		}
 	}
@@ -308,5 +309,25 @@ func TestACoreRestartTheNodeStartsNeitherArmsNorClearsTheLease(t *testing.T) {
 	time.Sleep(700 * time.Millisecond)
 	if state := requireNodeAndCoreAgree(t, c, fake); len(state.Entries) != 1 {
 		t.Fatalf("a core restart after the panel's snapshot re-armed the lease: %+v", state)
+	}
+}
+
+func TestTheScopeReachesTheStoreAndTheCore(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := syncedSpeedController(t, fake)
+	scoped := &common.SpeedEntry{Email: "12", DownBps: 10_000_000, Revision: 1, InboundTags: []string{"vmess-in", "vless-in"}}
+	response := applySpeeds(t, c, &common.SetUserSpeedsRequest{Entries: []*common.SpeedEntry{scoped}})
+	if len(response.GetStale()) != 0 || len(response.GetRejected()) != 0 {
+		t.Fatalf("unexpected response %v", response)
+	}
+	state := requireNodeAndCoreAgree(t, c, fake)
+	if want := []string{"vless-in", "vmess-in"}; len(state.Entries) != 1 || !reflect.DeepEqual(state.Entries[0].InboundTags, want) {
+		t.Fatalf("the node holds %+v, want the scope %v", state, want)
+	}
+
+	narrower := &common.SpeedEntry{Email: "12", DownBps: 10_000_000, Revision: 1, InboundTags: []string{"vless-in"}}
+	response = applySpeeds(t, c, &common.SetUserSpeedsRequest{Entries: []*common.SpeedEntry{narrower}})
+	if !reflect.DeepEqual(response.GetStale(), []string{"12"}) {
+		t.Fatalf("an equal revision with another scope answered stale %v", response.GetStale())
 	}
 }

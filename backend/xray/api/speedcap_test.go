@@ -26,11 +26,15 @@ func TestSetUserSpeedsOperationHasTheNodeRequestWireLayout(t *testing.T) {
 			{Email: "12", Down: 1, Up: 1, Revision: 1},
 		}}},
 		{"empty snapshot at zero", speedcap.Change{ReplaceAll: true}},
+		{"scoped entries", speedcap.Change{Entries: []speedcap.Entry{
+			{Email: "12", Down: 10_000_000, Revision: 7, InboundTags: []string{"vmess-in", "vless-in"}},
+			{Email: "13", Up: 5_000_000, Revision: 8},
+		}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			request := &common.SetUserSpeedsRequest{ReplaceAll: c.change.ReplaceAll, SnapshotRevision: c.change.Snapshot}
 			for _, entry := range c.change.Entries {
-				request.Entries = append(request.Entries, &common.SpeedEntry{Email: entry.Email, DownBps: entry.Down, UpBps: entry.Up, Revision: entry.Revision})
+				request.Entries = append(request.Entries, &common.SpeedEntry{Email: entry.Email, DownBps: entry.Down, UpBps: entry.Up, Revision: entry.Revision, InboundTags: entry.InboundTags})
 			}
 			want, err := proto.MarshalOptions{Deterministic: true}.Marshal(request)
 			if err != nil {
@@ -65,5 +69,17 @@ func TestSetUserSpeedsOperationMatchesTheVectorTheCoreDecodes(t *testing.T) {
 	}})
 	if got := hex.EncodeToString(operation.Value); got != sharedSpeedCapVector {
 		t.Fatalf("operation bytes %s, the core test decodes %s", got, sharedSpeedCapVector)
+	}
+}
+
+const sharedScopedSpeedCapVector = "0a1f0a0231321080ade20420072a08766c6573732d696e2a08766d6573732d696e0a0b0a02313318c096b1022008"
+
+func TestTheScopedOperationMatchesTheVectorTheCoreDecodes(t *testing.T) {
+	operation := SetUserSpeedsOperation(speedcap.Change{Entries: []speedcap.Entry{
+		{Email: "12", Down: 10_000_000, Revision: 7, InboundTags: []string{"vless-in", "vmess-in"}},
+		{Email: "13", Up: 5_000_000, Revision: 8},
+	}})
+	if got := hex.EncodeToString(operation.Value); got != sharedScopedSpeedCapVector {
+		t.Fatalf("operation bytes %s, the core test decodes %s", got, sharedScopedSpeedCapVector)
 	}
 }

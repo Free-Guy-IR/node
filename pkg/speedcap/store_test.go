@@ -106,7 +106,7 @@ func TestScopedDiffPushesOnlyTheListedEmail(t *testing.T) {
 		t.Fatalf("expected one push, got %d", len(core.pushes)-before)
 	}
 	pushed := core.last()
-	if pushed.ReplaceAll || len(pushed.Entries) != 1 || pushed.Entries[0] != e("alice", 15_000_000, 0, 3) {
+	if pushed.ReplaceAll || len(pushed.Entries) != 1 || !reflect.DeepEqual(pushed.Entries[0], e("alice", 15_000_000, 0, 3)) {
 		t.Fatalf("a scoped change pushed %+v", pushed)
 	}
 	requireCap(t, s, "bob", 20_000_000)

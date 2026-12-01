@@ -8,7 +8,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,10 +22,11 @@ const stateVersion = 1
 var ErrPersist = errors.New("speed caps could not be persisted")
 
 type Entry struct {
-	Email    string `json:"email"`
-	Down     uint64 `json:"down_bps"`
-	Up       uint64 `json:"up_bps"`
-	Revision uint64 `json:"revision"`
+	Email       string   `json:"email"`
+	Down        uint64   `json:"down_bps"`
+	Up          uint64   `json:"up_bps"`
+	Revision    uint64   `json:"revision"`
+	InboundTags []string `json:"inbound_tags,omitempty"`
 }
 
 type State struct {
@@ -63,6 +66,38 @@ type record struct {
 	down     uint64
 	up       uint64
 	revision uint64
+	tags     string
+}
+
+func canonicalTags(down, up uint64, tags []string) string {
+	if down == 0 && up == 0 {
+		return ""
+	}
+	kept := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if tag != "" {
+			kept = append(kept, tag)
+		}
+	}
+	sort.Strings(kept)
+	var b strings.Builder
+	for _, tag := range slices.Compact(kept) {
+		b.WriteString(strconv.Itoa(len(tag)))
+		b.WriteByte(':')
+		b.WriteString(tag)
+	}
+	return b.String()
+}
+
+func splitTags(key string) []string {
+	var tags []string
+	for key != "" {
+		colon := strings.IndexByte(key, ':')
+		size, _ := strconv.Atoi(key[:colon])
+		tags = append(tags, key[colon+1:colon+1+size])
+		key = key[colon+1+size:]
+	}
+	return tags
 }
 
 type Store struct {
@@ -132,7 +167,7 @@ func Open(path string) *Store {
 		if key == "" || entry.Revision == 0 {
 			continue
 		}
-		s.records[key] = record{down: entry.Down, up: entry.Up, revision: entry.Revision}
+		s.records[key] = record{down: entry.Down, up: entry.Up, revision: entry.Revision, tags: canonicalTags(entry.Down, entry.Up, entry.InboundTags)}
 	}
 	return s
 }
@@ -201,7 +236,7 @@ func (s *Store) planChanges(request Request) plan {
 		if request.ReplaceAll {
 			revision = max(revision, request.Snapshot)
 		}
-		updated := record{down: entry.Down, up: entry.Up, revision: revision}
+		updated := record{down: entry.Down, up: entry.Up, revision: revision, tags: canonicalTags(entry.Down, entry.Up, entry.InboundTags)}
 		if known && stored == updated {
 			continue
 		}
@@ -249,7 +284,7 @@ func (p *plan) markStale(entries []Entry) {
 		if _, seen := reported[key]; seen {
 			continue
 		}
-		if current := p.records[key]; current.down != entry.Down || current.up != entry.Up {
+		if current := p.records[key]; current.down != entry.Down || current.up != entry.Up || current.tags != canonicalTags(entry.Down, entry.Up, entry.InboundTags) {
 			reported[key] = struct{}{}
 			p.stale = append(p.stale, entry.Email)
 		}
@@ -259,7 +294,7 @@ func (p *plan) markStale(entries []Entry) {
 func stateOf(floor uint64, records map[string]record) State {
 	state := State{Version: stateVersion, Floor: floor, Entries: make([]Entry, 0, len(records))}
 	for key, rec := range records {
-		state.Entries = append(state.Entries, Entry{Email: key, Down: rec.down, Up: rec.up, Revision: rec.revision})
+		state.Entries = append(state.Entries, Entry{Email: key, Down: rec.down, Up: rec.up, Revision: rec.revision, InboundTags: splitTags(rec.tags)})
 	}
 	sort.Slice(state.Entries, func(i, j int) bool { return state.Entries[i].Email < state.Entries[j].Email })
 	return state
@@ -325,7 +360,7 @@ func (s *Store) diffLocked(keys []string) Change {
 	change := Change{Entries: make([]Entry, 0, len(keys))}
 	for _, key := range keys {
 		rec := s.records[key]
-		change.Entries = append(change.Entries, Entry{Email: key, Down: rec.down, Up: rec.up, Revision: rec.revision})
+		change.Entries = append(change.Entries, Entry{Email: key, Down: rec.down, Up: rec.up, Revision: rec.revision, InboundTags: splitTags(rec.tags)})
 	}
 	return change
 }
