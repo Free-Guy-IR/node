@@ -26,8 +26,8 @@ func TestTheMTProtoWireNumbersStayReservedAndOldNodesStayCompatible(t *testing.T
 	for i := 0; i < enum.ReservedNames().Len(); i++ {
 		names = append(names, string(enum.ReservedNames().Get(i)))
 	}
-	if len(names) != 1 || names[0] != "MTPROTO" {
-		t.Fatalf("BackendType reserved names = %v, want [MTPROTO]", names)
+	if len(names) != 2 || names[0] != "MTPROTO" || names[1] != "SING_BOX" {
+		t.Fatalf("BackendType reserved names = %v, want [MTPROTO SING_BOX]", names)
 	}
 
 	msg := (&Proxy{}).ProtoReflect().Descriptor()
@@ -60,10 +60,6 @@ func TestTheMTProtoWireNumbersStayReservedAndOldNodesStayCompatible(t *testing.T
 			t.Fatalf("Proxy.%s = %d, want %d", n.name, n.got, n.want)
 		}
 	}
-	if BackendType_SING_BOX != 2 {
-		t.Fatalf("SING_BOX = %d, want 2", BackendType_SING_BOX)
-	}
-
 	oldNodePayload := []byte{
 		0x1a, 0x06, 0x0a, 0x04, 'p', 'a', 's', 's',
 		0x4a, 0x0a, 0x0a, 0x02, 'm', 't', 0x12, 0x04, 'a', 'b', 'c', 'd',
@@ -90,4 +86,32 @@ func TestTheMTProtoWireNumbersStayReservedAndOldNodesStayCompatible(t *testing.T
 		t.Fatal("round trip lost the trojan password")
 	}
 	t.Logf("old-image Proxy decoded: trojan=%q, %d unknown bytes preserved for reserved field 9", p.GetTrojan().GetPassword(), len(p.ProtoReflect().GetUnknown()))
+}
+
+func TestBackendType2AndItsOldNameStayReservedSoAnOldPanelIsNeverMisread(t *testing.T) {
+	enum := BackendType(0).Descriptor()
+	if v := enum.Values().ByNumber(2); v != nil {
+		t.Fatalf("BackendType 2 has a value again: %s", v.Name())
+	}
+	if !enum.ReservedRanges().Has(2) {
+		t.Fatal("BackendType does not reserve 2")
+	}
+	if !enum.ReservedNames().Has("SING_BOX") {
+		t.Fatal("BackendType does not reserve the name SING_BOX")
+	}
+	if _, known := BackendType_value["SING_BOX"]; known {
+		t.Fatal("the name SING_BOX still maps to a BackendType value")
+	}
+
+	oldPanelStart := []byte{0x08, 0x02, 0x12, 0x02, '{', '}'}
+	var b Backend
+	if err := proto.Unmarshal(oldPanelStart, &b); err != nil {
+		t.Fatalf("a Start of backend type 2 from an older panel failed to decode: %v", err)
+	}
+	if b.GetType() != BackendType(2) || b.GetConfig() != "{}" {
+		t.Fatalf("an older panel's Start decoded as type %d with config %q, want type 2 with config {}", b.GetType(), b.GetConfig())
+	}
+	if name := b.GetType().String(); name != "2" {
+		t.Fatalf("type 2 from an older panel is read as %q, want the bare number with no backend name", name)
+	}
 }
