@@ -23,15 +23,6 @@ type ProcessInfo struct {
 	IsZombie bool
 }
 
-// findOpenVPNProcesses finds running openvpn processes matching
-// executablePath whose command line references configPath as their
-// "--config" argument.
-//
-// This backend runs one
-// openvpn process per configured instance, so matching by executable path
-// alone would risk attributing (and potentially killing) a sibling
-// instance's healthy process during cleanup. Matching the config path out of
-// /proc/<pid>/cmdline disambiguates between instances.
 func findOpenVPNProcesses(executablePath, configPath string) ([]ProcessInfo, error) {
 	absExe, err := filepath.Abs(executablePath)
 	if err != nil {

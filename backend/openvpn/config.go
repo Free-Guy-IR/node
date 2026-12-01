@@ -19,8 +19,6 @@ type PKI struct {
 	TLSCryptKey string `json:"tls_crypt_key"`
 }
 
-// InstanceConfig describes one OpenVPN server process ("instance"): one
-// listening proto/port/tun-device combination.
 type InstanceConfig struct {
 	Tag             string   `json:"tag"`
 	Protocol        string   `json:"protocol"`
@@ -84,8 +82,6 @@ const (
 	defaultVerb      = 3
 )
 
-// NewConfig parses and validates raw OpenVPN backend config JSON (see the
-// package doc comment in openvpn.go for the exact shape).
 func NewConfig(raw string) (*Config, error) {
 	var cfg Config
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {

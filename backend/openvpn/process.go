@@ -16,9 +16,6 @@ import (
 	"github.com/pasarguard/node/pkg/stats"
 )
 
-// instanceProcess owns the full lifecycle of exactly one OpenVPN server
-// subprocess: config rendering, spawn, management-socket client, NAT rule,
-// log capture, crash/restart bookkeeping, and graceful stop.
 type instanceProcess struct {
 	tag            string
 	inst           *InstanceConfig
@@ -97,9 +94,6 @@ func (p *instanceProcess) writeConfigFile() error {
 	if err := os.MkdirAll(p.configDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
-	// 0600: this file embeds the server's PEM-encoded
-	// private key inline (see render.go) and must not be world/group
-	// readable.
 	return os.WriteFile(p.configFilePath(), []byte(text), 0o600)
 }
 
@@ -339,11 +333,6 @@ func (p *instanceProcess) handleProcessExit(cmd *exec.Cmd, err error) {
 	p.recordLog(message)
 }
 
-// Stop gracefully stops the process: SIGTERM (OpenVPN's clean-shutdown
-// signal - it notifies connected clients and exits;
-// worth the extra step here since a hard-killed openvpn server leaves
-// clients without a clean disconnect signal), wait with a timeout, then
-// escalate to killProcessTree's SIGTERM+SIGKILL+process-group fallback.
 func (p *instanceProcess) Stop() {
 	p.stop(false)
 }

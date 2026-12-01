@@ -121,8 +121,6 @@ func (p *instanceProcess) recordLog(line string) {
 	}
 }
 
-// isStartupFailureLog is a best-effort heuristic for detecting fatal openvpn
-// startup errors from its log output.
 func isStartupFailureLog(line string) bool {
 	lower := strings.ToLower(line)
 
