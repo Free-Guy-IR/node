@@ -310,12 +310,14 @@ Of the 44 upstream tags on 2026-11-02, the 42 from `v0.0.1` to `v0.5.4` are in t
 are not merged; their commits are ported or waived one by one.
 
 PR #61, "add MTProto proxy backend via telemt", is open and not merged. It adds `MTPROTO = 2` to `BackendType` and a
-telemt-based backend. The fork ran its own mtg-based MTProto backend as `MTPROTO = 4` until 2026-11-10, when the owner
-had the feature removed; `MTPROTO = 4` and `Proxy mtproto = 9` are now `reserved` in `common/service.proto` so no later
-field reuses them and a node on the previous image stays wire-compatible. The collision that blocks #61 is therefore no
-longer a competing backend but the numbers themselves: upstream's `MTPROTO = 2` is the fork's `BackendType 2`, which
-stays reserved by number and by name (`SING_BOX`) since feature 004 removed that backend, and upstream's
-`Proxy mtproto = 8` is the fork's `open_vpn = 8`. It stays rejected. Revisit it if upstream merges it.
+telemt-based backend, the Telegram proxy. The fork ran its own mtg-based MTProto backend as `MTPROTO = 4` until
+2026-11-10, when the owner had the Telegram proxy removed from the fork, and on 2026-12-02 the owner confirmed that it
+stays out. `MTPROTO = 4` and `Proxy mtproto = 9` are `reserved` in `common/service.proto` so no later field reuses them
+and a node on the previous image stays wire-compatible. #61 is therefore rejected by the owner's decision, and its
+numbers would collide as well: upstream's `MTPROTO = 2` is the fork's `BackendType 2`, which stays reserved by number
+and by name (`SING_BOX`) since feature 004 removed that backend, and upstream's `Proxy mtproto = 8` is the fork's
+`open_vpn = 8`. If upstream merges it, only its changes outside the MTProto backend are reviewed; the same holds for
+#120 on `dev`, whose generic retry-later sync error is ported or refused on its own once a release contains it.
 
 Open upstream pull requests whose heads live on contributors' forks are not branches of PasarGuard/node, so the check
 does not see them. On 2026-09-24 they were:
