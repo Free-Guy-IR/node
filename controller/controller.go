@@ -12,7 +12,6 @@ import (
 	"github.com/pasarguard/node/backend"
 	"github.com/pasarguard/node/backend/l2tp"
 	"github.com/pasarguard/node/backend/openvpn"
-	"github.com/pasarguard/node/backend/singbox"
 	"github.com/pasarguard/node/backend/wireguard"
 	"github.com/pasarguard/node/backend/xray"
 	"github.com/pasarguard/node/common"
@@ -25,7 +24,7 @@ const NodeVersion = "0.6.27"
 
 const keepAliveGrace = 5 * time.Second
 
-var supportedBackends = []string{"xray", "wireguard", "sing_box", "open_vpn", "l2tp"}
+var supportedBackends = []string{"xray", "wireguard", "open_vpn", "l2tp"}
 
 type Service interface {
 	Disconnect()
@@ -196,13 +195,6 @@ func (c *Controller) buildBackend(ctx context.Context, b *common.Backend, apiPor
 			return nil, err
 		}
 		return wireguard.New(c.cfg, config, b.GetUsers())
-
-	case common.BackendType_SING_BOX:
-		config, err := singbox.NewConfig(b.GetConfig())
-		if err != nil {
-			return nil, err
-		}
-		return singbox.New(ctx, config, b.GetUsers(), apiPort, metricPort, c.cfg)
 
 	case common.BackendType_OPEN_VPN:
 		config, err := openvpn.NewConfig(b.GetConfig())
