@@ -57,6 +57,8 @@ type Controller struct {
 	newBackend     func(context.Context, *common.Backend, int, int) (backend.Backend, error)
 	carried        map[common.BackendType]map[string]int64
 	speedCaps      *speedcap.Store
+	speedCapLease  time.Duration
+	leaseTimer     *time.Timer
 
 	ownRxTotal   int64
 	ownTxTotal   int64
@@ -69,11 +71,12 @@ type Controller struct {
 func New(cfg *config.Config) *Controller {
 	_, cancel := context.WithCancel(context.Background())
 	return &Controller{
-		cfg:        cfg,
-		apiPort:    netutil.FindFreePort(),
-		metricPort: netutil.FindFreePort(),
-		cancelFunc: cancel,
-		speedCaps:  speedcap.Open(cfg.SpeedCapFile),
+		cfg:           cfg,
+		apiPort:       netutil.FindFreePort(),
+		metricPort:    netutil.FindFreePort(),
+		cancelFunc:    cancel,
+		speedCaps:     speedcap.Open(cfg.SpeedCapFile),
+		speedCapLease: time.Duration(cfg.SpeedCapLeaseSeconds) * time.Second,
 	}
 }
 

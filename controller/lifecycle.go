@@ -180,6 +180,7 @@ func (c *Controller) ReplaceBackend(ctx context.Context, b *common.Backend) erro
 		}
 		return err
 	}
+	c.armSpeedCapLease()
 	return nil
 }
 
@@ -189,6 +190,7 @@ func (c *Controller) Close() {
 	defer c.unlockLifecycle()
 
 	c.closed = true
+	c.stopSpeedCapLease()
 	c.disconnect()
 }
 

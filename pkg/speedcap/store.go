@@ -66,13 +66,15 @@ type record struct {
 }
 
 type Store struct {
-	mu      sync.Mutex
-	path    string
-	floor   uint64
-	records map[string]record
-	failed  bool
-	synced  uint64
-	epoch   atomic.Uint64
+	mu         sync.Mutex
+	path       string
+	floor      uint64
+	records    map[string]record
+	failed     bool
+	synced     uint64
+	epoch      atomic.Uint64
+	leaseGen   uint64
+	leaseArmed bool
 }
 
 func Normalize(email string) string {
@@ -331,7 +333,13 @@ func (s *Store) diffLocked(keys []string) Change {
 func (s *Store) Apply(ctx context.Context, request Request, push PushFunc) (Outcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if request.ReplaceAll {
+		s.leaseArmed = false
+	}
+	return s.applyLocked(ctx, request, push)
+}
 
+func (s *Store) applyLocked(ctx context.Context, request Request, push PushFunc) (Outcome, error) {
 	p := s.plan(request)
 	outcome := Outcome{Rejected: p.rejected, Stale: p.stale, Changed: len(p.changed)}
 	if len(p.changed) > 0 {
@@ -355,6 +363,26 @@ func (s *Store) Apply(ctx context.Context, request Request, push PushFunc) (Outc
 	}
 	outcome.Pushed = true
 	return outcome, nil
+}
+
+func (s *Store) ArmLease() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leaseGen++
+	s.leaseArmed = true
+	return s.leaseGen
+}
+
+func (s *Store) ExpireLease(ctx context.Context, lease uint64, push PushFunc) (bool, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.leaseArmed || lease != s.leaseGen {
+		return false, 0, nil
+	}
+	s.leaseArmed = false
+	cleared := len(s.records)
+	_, err := s.applyLocked(ctx, Request{ReplaceAll: true, Snapshot: highWater(s.floor, s.records)}, push)
+	return true, cleared, err
 }
 
 func (s *Store) Sync(ctx context.Context, push PushFunc) error {

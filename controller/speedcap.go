@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"log"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -14,9 +16,12 @@ import (
 
 const speedCapBackendName = "xray"
 
+const speedCapLeaseExpireTimeout = 15 * time.Second
+
 var (
 	ErrSpeedCapNeedsXray       = status.Error(codes.Unimplemented, "per-user speed caps need the xray backend as this node's primary backend")
 	ErrSpeedCapUnsupportedCore = status.Error(codes.Unimplemented, "the xray core on this node does not support per-user speed caps")
+	errSpeedCapNoCore          = errors.New("no xray core is running on this node")
 )
 
 type speedCapBackend interface {
@@ -82,4 +87,51 @@ func (c *Controller) ApplyUserSpeeds(ctx context.Context, request *common.SetUse
 	default:
 		return nil, status.Errorf(codes.Unavailable, "the speed caps are stored on the node but the xray core did not take them yet: %v", err)
 	}
+}
+
+func (c *Controller) armSpeedCapLease() {
+	if c.speedCaps == nil || c.speedCapLease <= 0 {
+		return
+	}
+	lease := c.speedCaps.ArmLease()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.leaseTimer != nil {
+		c.leaseTimer.Stop()
+	}
+	c.leaseTimer = time.AfterFunc(c.speedCapLease, func() { c.expireSpeedCapLease(lease) })
+}
+
+func (c *Controller) stopSpeedCapLease() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.leaseTimer != nil {
+		c.leaseTimer.Stop()
+		c.leaseTimer = nil
+	}
+}
+
+func (c *Controller) expireSpeedCapLease(lease uint64) {
+	c.lifecycleMu.RLock()
+	defer c.lifecycleMu.RUnlock()
+
+	push := func(context.Context, speedcap.Change) error { return errSpeedCapNoCore }
+	c.mu.RLock()
+	primary, primaryType := c.backend, c.primaryType
+	c.mu.RUnlock()
+	if capper, ok := primary.(speedCapBackend); ok && primaryType == common.BackendType_XRAY {
+		push = capper.PushSpeedCaps
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), speedCapLeaseExpireTimeout)
+	defer cancel()
+	expired, cleared, err := c.speedCaps.ExpireLease(ctx, lease, push)
+	if !expired {
+		return
+	}
+	if err != nil {
+		log.Printf("speed caps: no snapshot arrived within %s of the panel Start; cleared %d stored caps and tombstones, the core takes the empty set on its next push or start: %v", c.speedCapLease, cleared, err)
+		return
+	}
+	log.Printf("speed caps: no snapshot arrived within %s of the panel Start; cleared %d stored caps and tombstones and the core holds none", c.speedCapLease, cleared)
 }

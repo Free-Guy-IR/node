@@ -212,3 +212,26 @@ func TestSpeedCapFileDefaultsUnderTheNodeDataDirectory(t *testing.T) {
 		t.Fatalf("SPEED_CAP_FILE was ignored: %q", cfg.SpeedCapFile)
 	}
 }
+
+func TestSpeedCapLeaseDefaultsToTenMinutes(t *testing.T) {
+	t.Setenv("API_KEY", uuid.NewString())
+	t.Setenv("SPEED_CAP_LEASE_SECONDS", "")
+	os.Unsetenv("SPEED_CAP_LEASE_SECONDS")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SpeedCapLeaseSeconds != 600 {
+		t.Fatalf("SpeedCapLeaseSeconds = %d", cfg.SpeedCapLeaseSeconds)
+	}
+
+	t.Setenv("SPEED_CAP_LEASE_SECONDS", "45")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SpeedCapLeaseSeconds != 45 {
+		t.Fatalf("SPEED_CAP_LEASE_SECONDS was ignored: %d", cfg.SpeedCapLeaseSeconds)
+	}
+}

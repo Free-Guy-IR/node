@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -187,5 +188,125 @@ func TestARetryAfterAFailedCoreApplyIsAppliedAndNotStale(t *testing.T) {
 	}
 	if core := fake.core.State().Entries; core[0].Down != 10_000_000 {
 		t.Fatalf("an equal revision with another cap changed the core to %+v", core)
+	}
+}
+
+func (f *fakeSpeedBackend) Shutdown() {}
+
+func leaseController(t *testing.T, fake *fakeSpeedBackend, lease time.Duration) *Controller {
+	t.Helper()
+	c := syncedSpeedController(t, fake)
+	c.speedCapLease = lease
+	c.newBackend = func(context.Context, *common.Backend, int, int) (backend.Backend, error) { return fake, nil }
+	t.Cleanup(c.stopSpeedCapLease)
+	return c
+}
+
+func startFromPanel(t *testing.T, c *Controller) {
+	t.Helper()
+	if err := c.ReplaceBackend(context.Background(), &common.Backend{Type: common.BackendType_XRAY}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func applySpeeds(t *testing.T, c *Controller, request *common.SetUserSpeedsRequest) *common.SetUserSpeedsResponse {
+	t.Helper()
+	response, err := c.ApplyUserSpeeds(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
+func speedSnapshot(snapshot uint64, entries ...*common.SpeedEntry) *common.SetUserSpeedsRequest {
+	return &common.SetUserSpeedsRequest{ReplaceAll: true, SnapshotRevision: snapshot, Entries: entries}
+}
+
+func requireNodeAndCoreAgree(t *testing.T, c *Controller, fake *fakeSpeedBackend) speedcap.State {
+	t.Helper()
+	node, core := c.speedCaps.State(), fake.core.State()
+	if node.Floor != core.Floor || len(node.Entries) != len(core.Entries) {
+		t.Fatalf("the node holds %+v, the core %+v", node, core)
+	}
+	for i := range node.Entries {
+		if node.Entries[i] != core.Entries[i] {
+			t.Fatalf("the node holds %+v, the core %+v", node, core)
+		}
+	}
+	return node
+}
+
+func seedLeaseCaps(t *testing.T, c *Controller) {
+	t.Helper()
+	applySpeeds(t, c, speedSnapshot(100, &common.SpeedEntry{Email: "12", DownBps: 10_000_000, Revision: 100}))
+	applySpeeds(t, c, speedEntryRequest("13", 20_000_000, 105))
+}
+
+func TestCapsFromAPanelThatSendsNoSnapshotAfterStartAreClearedAtTheLease(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, 300*time.Millisecond)
+	seedLeaseCaps(t, c)
+
+	startFromPanel(t, c)
+	time.Sleep(700 * time.Millisecond)
+
+	state := requireNodeAndCoreAgree(t, c, fake)
+	if len(state.Entries) != 0 || state.Floor != 105 {
+		t.Fatalf("after the lease the node holds %+v, want no entries and the floor at the high water 105", state)
+	}
+
+	response := applySpeeds(t, c, speedEntryRequest("13", 20_000_000, 103))
+	if len(response.GetStale()) != 1 || response.GetHighWater() != 105 {
+		t.Fatalf("a delayed diff below the high water answered %v, want it stale with high water 105", response)
+	}
+	if state := requireNodeAndCoreAgree(t, c, fake); len(state.Entries) != 0 {
+		t.Fatalf("a delayed diff below the high water revived %+v", state)
+	}
+
+	applySpeeds(t, c, speedSnapshot(106, &common.SpeedEntry{Email: "12", DownBps: 10_000_000, Revision: 100}))
+	state = requireNodeAndCoreAgree(t, c, fake)
+	if len(state.Entries) != 1 || state.Entries[0].Email != "12" || state.Entries[0].Down != 10_000_000 {
+		t.Fatalf("a panel that came back with a snapshot at the high water left %+v", state)
+	}
+}
+
+func TestASnapshotInsideTheLeaseKeepsTheCaps(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, 300*time.Millisecond)
+	seedLeaseCaps(t, c)
+
+	startFromPanel(t, c)
+	applySpeeds(t, c, speedSnapshot(110, &common.SpeedEntry{Email: "12", DownBps: 10_000_000, Revision: 100}))
+	time.Sleep(700 * time.Millisecond)
+
+	state := requireNodeAndCoreAgree(t, c, fake)
+	if len(state.Entries) != 1 || state.Entries[0].Email != "12" {
+		t.Fatalf("a panel that sent its snapshot inside the lease lost its caps: %+v", state)
+	}
+}
+
+func TestACoreRestartTheNodeStartsNeitherArmsNorClearsTheLease(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, 300*time.Millisecond)
+	seedLeaseCaps(t, c)
+
+	restartCore := func() {
+		c.speedCaps.MarkDirty()
+		if err := c.speedCaps.Sync(context.Background(), fake.PushSpeedCaps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restartCore()
+	time.Sleep(700 * time.Millisecond)
+	if state := requireNodeAndCoreAgree(t, c, fake); len(state.Entries) != 2 {
+		t.Fatalf("a core restart the node started cleared the caps: %+v", state)
+	}
+
+	startFromPanel(t, c)
+	applySpeeds(t, c, speedSnapshot(110, &common.SpeedEntry{Email: "12", DownBps: 10_000_000, Revision: 100}))
+	restartCore()
+	time.Sleep(700 * time.Millisecond)
+	if state := requireNodeAndCoreAgree(t, c, fake); len(state.Entries) != 1 {
+		t.Fatalf("a core restart after the panel's snapshot re-armed the lease: %+v", state)
 	}
 }
