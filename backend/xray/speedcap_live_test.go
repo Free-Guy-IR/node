@@ -349,6 +349,7 @@ func TestSpeedCapsHoldThroughACoreRestartWithThePanelOffline(t *testing.T) {
 	time.Sleep(4 * time.Second)
 
 	restartedAt := time.Since(recorder.start)
+	h.backend.readyPoll = 3 * time.Second
 	if err := h.backend.Restart(); err != nil {
 		t.Fatal(err)
 	}
