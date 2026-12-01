@@ -8,18 +8,16 @@ import (
 )
 
 // User sync for OpenVPN is fundamentally different from every other backend
-// in this repo: xray hot-upserts via its HandlerService gRPC API, sing-box
-// has no hot-upsert API at all and must rewrite-config-and-restart for every
-// sync (see backend/singbox/user.go), and WireGuard reconfigures its kernel
-// interface in place. OpenVPN sits apart from all three: users are
+// in this repo: xray hot-upserts via its HandlerService gRPC API, and
+// WireGuard reconfigures its kernel
+// interface in place. OpenVPN sits apart: users are
 // authenticated per-connection over each instance's management-interface
 // Unix socket (see management.go) against an in-memory username->credential
 // map this file maintains - there is no config file entry to rewrite and
 // therefore no restart required for ANY of SyncUser/SyncUsers/UpdateUsers/
 // UpdateUsersAndRestart. This is this backend's headline advantage: user
 // churn is instant and disruption-free for every other already-connected
-// user, unlike sing-box where every single-user sync currently causes a
-// brief connection drop for the whole node.
+// user.
 
 // authEntry is what an instance's authStore keeps per OpenVPN username: the
 // password to validate against, and the user's canonical email. The latter
@@ -191,9 +189,7 @@ func (s *authStore) authenticate(username, password string) (string, uint32, boo
 // can never be added to or removed from an instance's authStore by
 // username, since there is no username to key by - the panel is expected to
 // keep sending the OpenVpnUser credential block even when revoking access,
-// only shrinking Inbounds to signal the revocation (mirrors the same
-// requirement singbox's SyncUser/updateUsers place on Hysteria2 users - see
-// backend/singbox/user.go and its tests).
+// only shrinking Inbounds to signal the revocation.
 func openVPNCredential(user *common.User) (username, password string, maxConcurrent uint32, ok bool) {
 	proxy := user.GetProxies().GetOpenVpn()
 	if proxy == nil {
@@ -238,9 +234,7 @@ func (b *Backend) syncAllUsers(users []*common.User) {
 // updateUsers incrementally upserts/removes the given users against every
 // instance's authStore: a user is authorized on an instance's tag if it
 // carries an OpenVPN credential and lists that tag in Inbounds, otherwise it
-// is removed from that instance if present. Mirrors singbox's
-// Config.updateUsers incremental-merge semantics (see
-// backend/singbox/user.go).
+// is removed from that instance if present.
 func (b *Backend) updateUsers(users []*common.User) {
 	touched := make(map[string]struct{}, len(b.instances))
 
@@ -303,8 +297,7 @@ func (b *Backend) UpdateUsers(_ context.Context, users []*common.User) error {
 // UpdateUsersAndRestart behaves identically to UpdateUsers on this backend:
 // there is no config-rewrite-plus-restart path to take at all here (see the
 // doc comment above) - kept as a distinct method rather than an alias to
-// preserve the Backend interface's call sites, mirroring sing-box's identical
-// rationale for its own UpdateUsersAndRestart (backend/singbox/user.go).
+// preserve the Backend interface's call sites.
 func (b *Backend) UpdateUsersAndRestart(ctx context.Context, users []*common.User) error {
 	return b.UpdateUsers(ctx, users)
 }

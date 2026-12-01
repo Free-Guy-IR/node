@@ -18,10 +18,7 @@ import (
 
 // instanceProcess owns the full lifecycle of exactly one OpenVPN server
 // subprocess: config rendering, spawn, management-socket client, NAT rule,
-// log capture, crash/restart bookkeeping, and graceful stop. It is the
-// per-instance analogue of backend/singbox/core.go's Core, generalized to run
-// N of them concurrently - one per configured instance (see Backend in
-// openvpn.go).
+// log capture, crash/restart bookkeeping, and graceful stop.
 type instanceProcess struct {
 	tag            string
 	inst           *InstanceConfig
@@ -100,8 +97,7 @@ func (p *instanceProcess) writeConfigFile() error {
 	if err := os.MkdirAll(p.configDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
-	// 0600: unlike sing-box's generated config (backend/singbox/core.go's
-	// writeConfigFile, 0644), this file embeds the server's PEM-encoded
+	// 0600: this file embeds the server's PEM-encoded
 	// private key inline (see render.go) and must not be world/group
 	// readable.
 	return os.WriteFile(p.configFilePath(), []byte(text), 0o600)
@@ -344,8 +340,7 @@ func (p *instanceProcess) handleProcessExit(cmd *exec.Cmd, err error) {
 }
 
 // Stop gracefully stops the process: SIGTERM (OpenVPN's clean-shutdown
-// signal - it notifies connected clients and exits, unlike sing-box's Stop()
-// in backend/singbox/core.go, which calls Process.Kill() (SIGKILL) directly;
+// signal - it notifies connected clients and exits;
 // worth the extra step here since a hard-killed openvpn server leaves
 // clients without a clean disconnect signal), wait with a timeout, then
 // escalate to killProcessTree's SIGTERM+SIGKILL+process-group fallback.
@@ -469,7 +464,6 @@ func (p *instanceProcess) Restart() error {
 // cleanupOrphanedProcesses finds and kills openvpn processes for this
 // specific instance (matched by executable path + --config path, see
 // process_unix.go) that are zombies or parented by this node process.
-// Mirrors backend/singbox/core.go's Core.cleanupOrphanedProcesses.
 func (p *instanceProcess) cleanupOrphanedProcesses() error {
 	processes, err := findOpenVPNProcesses(p.executablePath, p.configFilePath())
 	if err != nil {

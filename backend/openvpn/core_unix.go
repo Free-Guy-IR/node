@@ -9,7 +9,7 @@ import (
 
 // setProcAttributes sets Unix-specific process attributes for proper process
 // group management (used by Stop()'s SIGTERM/SIGKILL escalation and by
-// killProcessTree). Mirrors backend/singbox/core_unix.go.
+// killProcessTree).
 func setProcAttributes(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,

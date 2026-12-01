@@ -18,7 +18,7 @@ import (
 // over one instance's Unix domain socket (see render.go's "management
 // <path> unix" / "management-client-auth" directives). It is the only piece
 // of this package with no precedent elsewhere in this codebase - every other
-// backend's equivalent (xray's HandlerService, sing-box's v2ray_api) is a
+// backend's equivalent (xray's HandlerService) is a
 // typed gRPC API; OpenVPN's management interface is a bare line-oriented text
 // protocol multiplexing three kinds of traffic on one connection:
 //
