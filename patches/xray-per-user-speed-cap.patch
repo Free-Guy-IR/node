@@ -1779,10 +1779,10 @@ index dbd81d6..043fb18 100644
  	if err := buf.Copy(reader, writer, buf.UpdateActivity(timer), buf.AddToStatCounter(readCounter)); err != nil {
 diff --git a/testing/scenarios/speedcap_test.go b/testing/scenarios/speedcap_test.go
 new file mode 100644
-index 0000000..e215a0c
+index 0000000..11757bd
 --- /dev/null
 +++ b/testing/scenarios/speedcap_test.go
-@@ -0,0 +1,715 @@
+@@ -0,0 +1,731 @@
 +package scenarios
 +
 +import (
@@ -1974,8 +1974,13 @@ index 0000000..e215a0c
 +		conn.Close()
 +	}()
 +	payload := bytes.Repeat([]byte{'s'}, 32*1024)
-+	for {
-+		if _, err := conn.Write(payload); err != nil {
++	for written := 0; ; written++ {
++		chunk := payload
++		if s.tls != nil && written < 64 {
++			chunk = payload[:4096]
++			time.Sleep(time.Millisecond)
++		}
++		if _, err := conn.Write(chunk); err != nil {
 +			return
 +		}
 +	}
@@ -2074,6 +2079,17 @@ index 0000000..e215a0c
 +	l.mu.Lock()
 +	defer l.mu.Unlock()
 +	return strings.Count(l.b.String(), marker)
++}
++
++func (l *lockedBuffer) waitFor(marker string, within time.Duration) bool {
++	deadline := time.Now().Add(within)
++	for l.count(marker) == 0 {
++		if time.Now().After(deadline) {
++			return false
++		}
++		time.Sleep(50 * time.Millisecond)
++	}
++	return true
 +}
 +
 +func speedCapBinary(t *testing.T) string {
@@ -2459,7 +2475,7 @@ index 0000000..e215a0c
 +
 +	bob := startDownloads(t, lab.bob, 2, lab.trust)
 +	bob.waitFor(t, 4<<20)
-+	if lab.serverOut.count(spliceMarker) == 0 {
++	if !lab.serverOut.waitFor(spliceMarker, 15*time.Second) {
 +		t.Fatal("an uncapped Vision user was not spliced, the test cannot tell a refused splice from a missing one")
 +	}
 +	bob.close()
@@ -2484,7 +2500,7 @@ index 0000000..e215a0c
 +
 +	bob := startDownloads(t, lab.bob, 4, lab.trust)
 +	bob.waitFor(t, 8<<20)
-+	if lab.serverOut.count(spliceMarker) == 0 {
++	if !lab.serverOut.waitFor(spliceMarker, 15*time.Second) {
 +		t.Fatal("the uncapped Vision downloads were not spliced")
 +	}
 +	if got := bob.mbps(2 * time.Second); got < 100 {
