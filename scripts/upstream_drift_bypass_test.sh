@@ -135,10 +135,9 @@ xray_fixture() {
   git -C "$f" fetch -q "$s/upw" "$(sha_of "$s/upw" U1)"
   git -C "$f" cherry-pick -x "$(sha_of "$s/upw" U1)" >/dev/null
   third_party "$1" xray X main
-  third_party "$1" sing-box B oldstable
   case $4 in
     X*) carried=$(sha_of "$s/xray-up" "$4") ;;
-    *) carried=$(sha_of "$s/sing-box-up" "$4") ;;
+    *) carried=$4 ;;
   esac
   mkdir -p "$f/patches"
   {
@@ -148,7 +147,6 @@ xray_fixture() {
   printf '%s\n' "$3" >"$f/Makefile"
   {
     printf 'FROM scratch AS builder\nRUN true\n\n'
-    printf 'FROM scratch AS singbox-builder\nARG SINGBOX_VERSION=v1.0.0\n\n'
     printf 'FROM scratch AS xray-builder\nARG XRAY_COMMIT=%s\n' "$(sha_of "$s/xray-up" X0)"
     printf '%s\n' "$2"
     printf '%s\n' "${5-$xray_tail}"
@@ -258,7 +256,7 @@ git -C "$tmp/bypass-builder-on-an-unpinned-external-image/fork" add -A
 commit "$tmp/bypass-builder-on-an-unpinned-external-image/fork" -m "build xray on an external image"
 check bypass-builder-on-an-unpinned-external-image 1 DRIFT_COMPONENTS="node xray"
 
-xray_fixture bypass-pin-read-from-a-global-arg "$xray_applied" "$xray_makefile" B1
+xray_fixture bypass-pin-read-from-a-global-arg "$xray_applied" "$xray_makefile" "$(printf 'b%.0s' $(seq 1 40))"
 perl -pi -e 's/^ARG XRAY_COMMIT=(\w+)$/ARG XRAY_VERSION=v1.0.0 \\\n    XRAY_COMMIT=$1/' \
   "$tmp/bypass-pin-read-from-a-global-arg/fork/Dockerfile"
 xray_prepend bypass-pin-read-from-a-global-arg "ARG XRAY_COMMIT=$(sha_of "$tmp/bypass-pin-read-from-a-global-arg/xray-up" X1)"

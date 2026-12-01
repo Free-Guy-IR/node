@@ -6,8 +6,8 @@ upstream_url=${UPSTREAM_URL:-https://github.com/PasarGuard/node.git}
 upstream_slug=${UPSTREAM_SLUG:-PasarGuard/node}
 target=${DRIFT_TARGET:-HEAD}
 fetch=${UPSTREAM_FETCH:-1}
-components=${DRIFT_COMPONENTS:-node xray sing-box sing-quic}
-all_components='node xray sing-box sing-quic'
+components=${DRIFT_COMPONENTS:-node xray}
+all_components='node xray'
 api_url=${GITHUB_API_URL:-https://api.github.com}
 max_api_pages=${DRIFT_MAX_API_PAGES:-50}
 categories='rejected|superseded|pending|not-applicable|allowed-merge'
@@ -958,20 +958,8 @@ dockerfile_arg() {
     die "Dockerfile stage $2 gets ARG $1 from more than one declaration with a value, so the build may use another value than the check reads"
 }
 
-gomod_version() {
-  awk -v module="$1" '{ sub(/^require[[:space:]]+/, "") } $1 == module && $2 != "=>" { print $2; exit }'
-}
-
 gomod_replace() {
   awk -v module="$1" '{ for (i = 1; i < NF; i++) if ($i == module && $(i + 1) == "=>") { print $(i + 2), $(i + 3); exit } }'
-}
-
-module_rev() {
-  if printf '%s\n' "$1" | grep -Eq '[.-][0-9]{14}-[0-9a-f]{12}$'; then
-    printf '%s\n' "${1##*-}"
-  else
-    printf 'refs/tags/%s\n' "${1%+incompatible}"
-  fi
 }
 
 module_git_url() {
@@ -1197,34 +1185,6 @@ if enabled xray; then
     printf '         the check cannot follow the xray build in the Dockerfile, so it cannot verify that the image builds the pin with the patches applied; write it in the shape docs/upstream-parity.md describes, or teach the check the new shape\n'
     count_unported
   fi
-fi
-
-if enabled sing-box; then
-  singbox_version=$(dockerfile_arg SINGBOX_VERSION singbox-builder)
-  [ -n "$singbox_version" ] || die "Dockerfile has no ARG SINGBOX_VERSION"
-  check_thirdparty sing-box SagerNet/sing-box github.com/sagernet/sing-box oldstable \
-    "refs/tags/$singbox_version" "Dockerfile ARG SINGBOX_VERSION $singbox_version" "" ""
-fi
-
-if enabled sing-quic; then
-  singbox_repo=$(dockerfile_arg SINGBOX_REPO singbox-builder)
-  singbox_commit=$(dockerfile_arg SINGBOX_COMMIT singbox-builder)
-  printf '%s\n' "$singbox_commit" | grep -Eqx '[0-9a-f]{40}' ||
-    die "Dockerfile ARG SINGBOX_COMMIT is not a full commit sha: '$singbox_commit'"
-  fork_gd=$store/sing-box-fork.git
-  if [ "$fetch" = 1 ]; then
-    [ -d "$fork_gd" ] || git init --quiet --bare "$fork_gd"
-    git --git-dir="$fork_gd" config remote.fork.url "$singbox_repo"
-    git --git-dir="$fork_gd" config remote.fork.promisor true
-    git --git-dir="$fork_gd" config remote.fork.partialclonefilter blob:none
-    git --git-dir="$fork_gd" fetch --quiet --depth=1 --no-tags --filter=blob:none fork "$singbox_commit" ||
-      die "fetching $singbox_commit from $singbox_repo failed"
-  fi
-  singquic_version=$(git --git-dir="$fork_gd" show "$singbox_commit:go.mod" | gomod_version github.com/sagernet/sing-quic) ||
-    die "cannot read go.mod of $singbox_repo at $singbox_commit"
-  [ -n "$singquic_version" ] || die "the sing-box fork go.mod does not require github.com/sagernet/sing-quic"
-  check_thirdparty sing-quic SagerNet/sing-quic github.com/sagernet/sing-quic main \
-    "$(module_rev "$singquic_version")" "sing-box fork go.mod requires $singquic_version" "" ""
 fi
 
 if [ "$components" = "$all_components" ]; then
