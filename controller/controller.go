@@ -73,7 +73,7 @@ func New(cfg *config.Config) *Controller {
 		apiPort:    netutil.FindFreePort(),
 		metricPort: netutil.FindFreePort(),
 		cancelFunc: cancel,
-		speedCaps:  speedcap.Open(cfg.SpeedCapStorePath),
+		speedCaps:  speedcap.Open(cfg.SpeedCapFile),
 	}
 }
 

@@ -189,3 +189,26 @@ func TestLoadFallsBackToLoopbackOnInvalidNodeHost(t *testing.T) {
 		})
 	}
 }
+
+func TestSpeedCapFileDefaultsUnderTheNodeDataDirectory(t *testing.T) {
+	t.Setenv("API_KEY", uuid.NewString())
+	t.Setenv("SPEED_CAP_FILE", "")
+	os.Unsetenv("SPEED_CAP_FILE")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SpeedCapFile != "/var/lib/pg-node/speedcaps/speed_caps.json" {
+		t.Fatalf("SpeedCapFile = %q", cfg.SpeedCapFile)
+	}
+
+	t.Setenv("SPEED_CAP_FILE", "/data/caps.json")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SpeedCapFile != "/data/caps.json" {
+		t.Fatalf("SPEED_CAP_FILE was ignored: %q", cfg.SpeedCapFile)
+	}
+}

@@ -31,7 +31,7 @@ type Config struct {
 	StatsUpdateIntervalSeconds  int
 	StatsCleanupIntervalSeconds int
 	GrpcMaxConcurrentStreams    uint32
-	SpeedCapStorePath           string
+	SpeedCapFile                string
 
 	// WireGuard host routing (Linux). See .env.example for semantics.
 	WGHostRouting        bool
@@ -64,7 +64,7 @@ func Load() (*Config, error) {
 		StatsUpdateIntervalSeconds:  GetEnvAsInt("STATS_UPDATE_INTERVAL_SECONDS", 10),
 		StatsCleanupIntervalSeconds: GetEnvAsInt("STATS_CLEANUP_INTERVAL_SECONDS", 300),
 		GrpcMaxConcurrentStreams:    uint32(GetEnvAsInt("GRPC_MAX_CONCURRENT_STREAMS", 64)),
-		SpeedCapStorePath:           GetEnv("SPEED_CAP_STORE_PATH", "/var/lib/pg-node/speedcaps.json"),
+		SpeedCapFile:                GetEnv("SPEED_CAP_FILE", "/var/lib/pg-node/speedcaps/speed_caps.json"),
 
 		WGHostRouting:        GetEnvAsBool("PG_NODE_WG_HOST_ROUTING", true),
 		WGNATOutputInterface: GetEnv("PG_NODE_WG_NAT_OUTPUT_INTERFACE", ""),

@@ -69,7 +69,7 @@ func startSpeedBackend(t *testing.T, binary string, h *speedHarness) *Xray {
 		XrayAssetsPath:      assetsPath,
 		GeneratedConfigPath: t.TempDir(),
 		LogBufferSize:       1000,
-		SpeedCapStorePath:   h.storePath,
+		SpeedCapFile:        h.storePath,
 	}
 	h.store = speedcap.Open(h.storePath)
 	backend, err := NewWithSpeedCaps(context.Background(), speedServerConfig(t, h.serverPort), []*common.User{h.alice, h.bob}, netutil.FindFreePort(), netutil.FindFreePort(), cfg, h.store)
