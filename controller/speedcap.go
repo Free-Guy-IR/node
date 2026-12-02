@@ -101,7 +101,13 @@ func (c *Controller) armSpeedCapLease() {
 		c.leaseTimer.Stop()
 	}
 	c.armedLease = lease
-	c.leaseTimer = time.AfterFunc(c.speedCapLease, func() { c.checkSpeedCapLease(lease, false) })
+	c.leaseTimer = time.AfterFunc(c.speedCapLease, func() { c.checkSpeedCapLease(lease, true) })
+}
+
+func (c *Controller) EndSpeedCapLease() {
+	if c.speedCaps != nil {
+		c.speedCaps.EndLease()
+	}
 }
 
 func (c *Controller) renewSpeedCapLease(lease uint64, quiet bool) {
@@ -145,15 +151,17 @@ func (c *Controller) expireSpeedCapLease(lease uint64) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), speedCapLeaseExpireTimeout)
 	defer cancel()
+	ctx, done := c.userSyncs.track(ctx)
+	defer done()
 	expired, cleared, err := c.speedCaps.ExpireLease(ctx, lease, push)
 	switch {
 	case errors.Is(err, speedcap.ErrPersist):
-		log.Printf("speed caps: the panel kept calling through a lease of %s after its Start without sending a snapshot, but the node could not save the cleared set, so it keeps its stored caps and checks the lease again in %s: %v", c.speedCapLease, c.speedCapLease, err)
+		log.Printf("speed caps: the panel that holds the node was heard within half a lease before two lease checks in a row (every %s) and has sent no speed caps since its Start, but the node could not save the cleared set, so it keeps its stored caps and checks the lease again in %s: %v", c.speedCapLease, c.speedCapLease, err)
 		c.renewSpeedCapLease(lease, false)
 	case !expired:
 	case err != nil:
-		log.Printf("speed caps: the panel kept calling through a lease of %s after its Start without sending a snapshot; cleared %d stored caps and tombstones, the core takes the empty set on its next push or start: %v", c.speedCapLease, cleared, err)
+		log.Printf("speed caps: the panel that holds the node was heard within half a lease before two lease checks in a row (every %s) and has sent no speed caps since its Start; cleared %d stored caps and tombstones, the core takes the empty set on its next push or start: %v", c.speedCapLease, cleared, err)
 	default:
-		log.Printf("speed caps: the panel kept calling through a lease of %s after its Start without sending a snapshot; cleared %d stored caps and tombstones and the core holds none", c.speedCapLease, cleared)
+		log.Printf("speed caps: the panel that holds the node was heard within half a lease before two lease checks in a row (every %s) and has sent no speed caps since its Start; cleared %d stored caps and tombstones and the core holds none", c.speedCapLease, cleared)
 	}
 }
