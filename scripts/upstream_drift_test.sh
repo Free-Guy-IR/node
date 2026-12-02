@@ -311,10 +311,9 @@ xray_fixture() {
   git -C "$f" fetch -q "$s/upw" "$(sha_of "$s/upw" U1)"
   git -C "$f" cherry-pick -x "$(sha_of "$s/upw" U1)" >/dev/null
   third_party "$1" xray X main
-  third_party "$1" sing-box B oldstable
   case $4 in
     X*) carried=$(sha_of "$s/xray-up" "$4") ;;
-    *) carried=$(sha_of "$s/sing-box-up" "$4") ;;
+    *) carried=$4 ;;
   esac
   mkdir -p "$f/patches"
   {
@@ -324,7 +323,6 @@ xray_fixture() {
   printf '%s\n' "$3" >"$f/Makefile"
   {
     printf 'FROM scratch AS builder\nRUN true\n\n'
-    printf 'FROM scratch AS singbox-builder\nARG SINGBOX_VERSION=v1.0.0\n\n'
     printf 'FROM scratch AS xray-builder\nARG XRAY_COMMIT=%s\n' "$(sha_of "$s/xray-up" X0)"
     printf '%s\n' "$2"
     printf '%s\n' "${5-$xray_tail}"
@@ -415,10 +413,6 @@ xray_fixture xray-patch-makefile-failure-ignored "$xray_copy
 RUN git apply --verbose /patches/xray-fix.patch" 'build_xray:
 	for patch in $(CURDIR)/patches/xray-*.patch; do git -C "$(XRAY_SRC)" apply --verbose "$$patch" || true; done' X1
 check xray-patch-makefile-failure-ignored 1 DRIFT_COMPONENTS="node xray"
-
-xray_fixture xray-patch-names-another-component "$xray_copy
-RUN git apply --verbose /patches/xray-fix.patch" "$xray_makefile" B1
-check xray-patch-names-another-component 1 DRIFT_COMPONENTS="node sing-box"
 
 xray_fixture xray-patch-shell-comment "$xray_copy
 RUN true # && git apply --verbose /patches/xray-fix.patch" "$xray_makefile" X1
@@ -871,7 +865,7 @@ check xray-branch-scope-after-merge 1 DRIFT_COMPONENTS="node xray"
 
 xray_fixture xray-build-crlf-hides-the-builder-stage "$xray_copy
 RUN git init -q . && git apply --verbose /patches/xray-fix.patch" "$xray_makefile" X1
-xray_rewrite xray-build-crlf-hides-the-builder-stage 's/^ARG SINGBOX_VERSION=v1\.0\.0\n/ARG SINGBOX_VERSION=v1.0.0 \\\r\n/'
+xray_rewrite xray-build-crlf-hides-the-builder-stage 's/^RUN true\n/RUN true \\\r\n/'
 check xray-build-crlf-hides-the-builder-stage 2 DRIFT_COMPONENTS="node xray"
 if ! grep -q 'has no stage named xray-builder' "$tmp/xray-build-crlf-hides-the-builder-stage/out"; then
   printf 'FAIL     %-28s does not say that the CRLF hid the xray-builder stage\n' xray-build-crlf-hides-the-builder-stage
@@ -1165,22 +1159,6 @@ if ! grep -q '^DEVONLY  xray commit [0-9a-f]* \[side\] XD fix a panic on side$' 
   failed=$((failed + 1))
 fi
 
-xray_fixture singbox-commit-off-the-pinned-release-line "$tp_applied" "$xray_makefile" X1
-s=$tmp/singbox-commit-off-the-pinned-release-line
-printf '%s rejected: fixture, the pinned oldstable fix stays out of the fork on purpose\n' \
-  "$(sha_of "$s/sing-box-up" B1)" >>"$s/waivers"
-git -C "$s/sing-box-up" checkout -q -b stable
-printf 'package core\n\nvar nextline = true\n' >"$s/sing-box-up/nextline.go"
-git -C "$s/sing-box-up" add -A
-commit "$s/sing-box-up" -m "BS fix a panic on stable"
-git -C "$s/sing-box-up" checkout -q oldstable
-tp_refetch singbox-commit-off-the-pinned-release-line sing-box
-check singbox-commit-off-the-pinned-release-line 0 DRIFT_COMPONENTS="node sing-box"
-if ! grep -q '^DEVONLY  sing-box commit [0-9a-f]* \[stable\] BS fix a panic on stable$' "$tmp/singbox-commit-off-the-pinned-release-line/out"; then
-  printf 'FAIL     %-28s does not report a commit off the pinned release line as DEVONLY\n' singbox-commit-off-the-pinned-release-line
-  failed=$((failed + 1))
-fi
-
 xray_fixture xray-released-side-branch-commit-still-blocks "$tp_applied" "$xray_makefile" X1
 s=$tmp/xray-released-side-branch-commit-still-blocks
 git -C "$s/xray-up" checkout -q -b side
@@ -1215,7 +1193,7 @@ fi
 
 xray_fixture xray-pin-declared-in-another-stage "$xray_copy
 RUN git init -q . && git apply --verbose /patches/xray-fix.patch" "$xray_makefile" X1
-xray_rewrite xray-pin-declared-in-another-stage "s/^ARG SINGBOX_VERSION=v1\.0\.0\$/ARG SINGBOX_VERSION=v1.0.0\nARG XRAY_COMMIT=$(sha_of "$tmp/xray-pin-declared-in-another-stage/xray-up" X1)/"
+xray_rewrite xray-pin-declared-in-another-stage "s/^RUN true\$/RUN true\nARG XRAY_COMMIT=$(sha_of "$tmp/xray-pin-declared-in-another-stage/xray-up" X1)/"
 check xray-pin-declared-in-another-stage 0 DRIFT_COMPONENTS="node xray"
 
 xray_fixture xray-pin-only-global-without-a-stage-declaration "$xray_copy

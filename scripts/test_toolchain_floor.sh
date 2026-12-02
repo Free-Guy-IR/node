@@ -63,9 +63,6 @@ ARG XRAY_VERSION=v26.3.27
 FROM --platform=\$BUILDPLATFORM golang:1.27.4-alpine@$digest AS builder
 RUN make build
 
-FROM --platform=\$BUILDPLATFORM golang:1.27.4-alpine@$digest AS singbox-builder
-RUN go build ./cmd/sing-box
-
 FROM --platform=\$BUILDPLATFORM golang:1.27.4-alpine@$digest AS xray-builder
 COPY patches/xray-grpc-1.83.2.patch /patches/xray-grpc-1.83.2.patch
 COPY patches/xray-session-revoke.patch /patches/xray-session-revoke.patch
@@ -81,7 +78,6 @@ RUN go build -o /out/xray ./main
 FROM alpine:3.24.2@$alpine
 COPY --from=builder /src/main /app/main
 COPY --from=xray-builder /out/xray /usr/local/bin/xray
-COPY --from=singbox-builder /out/sing-box /usr/local/bin/sing-box
 EOF
   printf "FROM --platform=\$BUILDPLATFORM golang:1.27.4-alpine@%s AS builder\nRUN go build ./...\n\nFROM alpine:3.24.2@%s\n" "$digest" "$alpine" >"$r/Dockerfile.wireguard"
   gomod_patch v0.52.0 v0.58.0 >"$r/patches/xray-grpc-1.83.2.patch"
@@ -122,7 +118,7 @@ check() {
 }
 
 fixture clean
-check clean 0 "11 pins checked, all at or above Go 1.27.4 and golang.org/x/net v0.60.0, and every golang image at or above the go.mod toolchain line 1.27.4"
+check clean 0 "10 pins checked, all at or above Go 1.27.4 and golang.org/x/net v0.60.0, and every golang image at or above the go.mod toolchain line 1.27.4"
 
 fixture toolchain-below
 edit go.mod 's/^toolchain go1.27.4$/toolchain go1.27.3/'
@@ -153,7 +149,7 @@ check toolchain-release-candidate 1 "which is not an exact release"
 
 fixture toolchain-dropped
 edit go.mod '/^toolchain /d'
-check toolchain-dropped 0 "10 pins checked, all at or above Go 1.27.4 and golang.org/x/net v0.60.0, and every golang image at or above the go.mod go line 1.27.3"
+check toolchain-dropped 0 "9 pins checked, all at or above Go 1.27.4 and golang.org/x/net v0.60.0, and every golang image at or above the go.mod go line 1.27.3"
 
 fixture toolchain-dropped-go-line-raised
 edit go.mod '/^toolchain /d; s/^go 1.27.3$/go 1.27.4/'
@@ -166,12 +162,12 @@ check toolchain-twice 1 "more than one toolchain line"
 fixture toolchain-above-images
 edit go.mod 's/^toolchain go1.27.4$/toolchain go1.27.5/'
 check toolchain-above-images 1 "Dockerfile.wireguard image golang:1.27.4-alpine names Go 1.27.4, below the go.mod toolchain line 1.27.5"
-check toolchain-above-images 1 "4 problems in 11 pins"
+check toolchain-above-images 1 "3 problems in 10 pins"
 
 fixture go-line-above-images
 edit go.mod '/^toolchain /d; s/^go 1.27.3$/go 1.27.5/'
 check go-line-above-images 1 "Dockerfile image golang:1.27.4-alpine names Go 1.27.4, below the go.mod go line 1.27.5"
-check go-line-above-images 1 "4 problems in 10 pins"
+check go-line-above-images 1 "3 problems in 9 pins"
 
 fixture go-line-above-toolchain
 edit go.mod 's/^go 1.27.3$/go 1.27.5/'
@@ -275,7 +271,7 @@ edit Dockerfile 's/golang:1.27.4-alpine(@[^ ]+) AS xray-builder/golang:1.27.3-al
 check image-one-stage-below 1 "Dockerfile image golang:1.27.3-alpine names Go 1.27.3, below the security floor 1.27.4"
 
 fixture image-without-digest
-edit Dockerfile 's/golang:1.27.4-alpine@[^ ]+ AS singbox-builder/golang:1.27.4-alpine AS singbox-builder/'
+edit Dockerfile 's/golang:1.27.4-alpine@[^ ]+ AS builder/golang:1.27.4-alpine AS builder/'
 check image-without-digest 1 "Dockerfile builds from golang:1.27.4-alpine without an @sha256 digest"
 
 fixture image-floating-tag
@@ -311,7 +307,7 @@ fixture image-at-go-line-below-floor
 edit go.mod '/^toolchain /d'
 edit Dockerfile 's/golang:1.27.4-alpine(@[^ ]+) AS xray-builder/golang:1.27.3-alpine\1 AS xray-builder/'
 check image-at-go-line-below-floor 1 "Dockerfile image golang:1.27.3-alpine names Go 1.27.3, below the security floor 1.27.4"
-check image-at-go-line-below-floor 1 "1 problems in 10 pins"
+check image-at-go-line-below-floor 1 "1 problems in 9 pins"
 
 fixture image-dash-name-below
 printf 'FROM golang:1.26.10-alpine@%s AS dev\n' "$digest" >"$tmp/image-dash-name-below/Dockerfile-dev"
@@ -335,7 +331,7 @@ check image-symlinked-name-below 1 "build/Dockerfile image golang:1.26.10-alpine
 fixture image-git-dir-ignored
 mkdir -p "$tmp/image-git-dir-ignored/.git"
 printf 'FROM golang:1.26.10-alpine@%s AS dev\n' "$digest" >"$tmp/image-git-dir-ignored/.git/Dockerfile"
-check image-git-dir-ignored 0 "11 pins checked"
+check image-git-dir-ignored 0 "10 pins checked"
 
 fixture image-continued-from-below
 printf 'FROM --platform=$BUILDPLATFORM \\\n    golang:1.26.10-alpine@%s AS builder\nRUN go build ./...\n' "$digest" >"$tmp/image-continued-from-below/Dockerfile.wireguard"
@@ -371,7 +367,7 @@ check image-bare-name 1 "Dockerfile.wireguard builds from golang without an @sha
 
 fixture image-lookalike-ignored
 printf 'FROM golang-tools:1.0@%s AS tools\nFROM example.com/golang/tools:1.0@%s AS more\n' "$digest" "$digest" >"$tmp/image-lookalike-ignored/Dockerfile.tools"
-check image-lookalike-ignored 0 "11 pins checked"
+check image-lookalike-ignored 0 "10 pins checked"
 
 fixture escape-directive-other-dockerfile
 printf '# escape=`\nFROM --platform=$BUILDPLATFORM `\n    golang:1.26.10-alpine@%s AS builder\n' "$digest" >"$tmp/escape-directive-other-dockerfile/Dockerfile.wireguard"
@@ -402,14 +398,14 @@ mkdir -p "$tmp/git-tree-ignored-dir/xray-core"
 printf 'FROM golang:1.26.10-alpine@%s AS dev\n' "$digest" >"$tmp/git-tree-ignored-dir/xray-core/Dockerfile"
 printf 'xray-core/\n' >"$tmp/git-tree-ignored-dir/.gitignore"
 git -C "$tmp/git-tree-ignored-dir" init -q
-check git-tree-ignored-dir 0 "11 pins checked"
+check git-tree-ignored-dir 0 "10 pins checked"
 
 fixture git-tree-nested-repo
 mkdir -p "$tmp/git-tree-nested-repo/nested"
 printf 'FROM golang:1.26.10-alpine@%s AS dev\n' "$digest" >"$tmp/git-tree-nested-repo/nested/Dockerfile"
 git -C "$tmp/git-tree-nested-repo/nested" init -q
 git -C "$tmp/git-tree-nested-repo" init -q
-check git-tree-nested-repo 0 "11 pins checked"
+check git-tree-nested-repo 0 "10 pins checked"
 
 fixture git-tree-untracked-below
 printf 'FROM golang:1.26.10-alpine@%s AS dev\n' "$digest" >"$tmp/git-tree-untracked-below/Dockerfile-dev"
@@ -472,7 +468,7 @@ check nbsp-directive-other-dockerfile 1 "Dockerfile.wireguard sets an escape or 
 
 fixture image-continued-after-tag-counted-once
 printf 'FROM --platform=$BUILDPLATFORM golang:1.26.10-alpine@%s \\\n    AS builder\n' "$digest" >"$tmp/image-continued-after-tag-counted-once/Dockerfile.wireguard"
-check image-continued-after-tag-counted-once 1 "2 problems in 11 pins"
+check image-continued-after-tag-counted-once 1 "2 problems in 10 pins"
 
 fixture go-line-extra-field
 edit go.mod 's/^go 1.27.3$/go 1.27.3 extra/'
@@ -552,7 +548,7 @@ check apply-in-other-stage-not-counted 1 "neither a patch applied by the Dockerf
 fixture apply-after-stage-ignored
 printf 'FROM alpine:3.24.2@%s AS later\nRUN git apply --verbose /patches/other-lower.patch\n\nFROM alpine:3.24.2@%s\nCOPY --from=xray-builder /out/xray /usr/local/bin/xray\n' "$alpine" "$alpine" >>"$tmp/apply-after-stage-ignored/Dockerfile"
 gomod_patch v0.60.0 v0.58.0 >"$tmp/apply-after-stage-ignored/patches/other-lower.patch"
-check apply-after-stage-ignored 0 "11 pins checked"
+check apply-after-stage-ignored 0 "10 pins checked"
 
 upstream_fixture() {
   fixture "$1"
@@ -562,9 +558,6 @@ ARG XRAY_VERSION=v26.10.31
 
 FROM --platform=\$BUILDPLATFORM golang:1.27.4-alpine@$digest AS builder
 RUN make build
-
-FROM --platform=\$BUILDPLATFORM golang:1.27.4-alpine@$digest AS singbox-builder
-RUN go build ./cmd/sing-box
 
 FROM --platform=\$BUILDPLATFORM golang:1.27.4-alpine@$digest AS xray-builder
 ARG XRAY_COMMIT=556767e40baa142641838158d6cba743c879e5c3
@@ -581,17 +574,16 @@ RUN go build -o /out/xray ./main
 FROM alpine:3.24.2@$alpine
 COPY --from=builder /src/main /app/main
 COPY --from=xray-builder /out/xray /usr/local/bin/xray
-COPY --from=singbox-builder /out/sing-box /usr/local/bin/sing-box
 EOF
   printf "XRAY_COMMIT ?= \$(shell sed -n 's/^ARG XRAY_COMMIT=//p' Dockerfile)\n" >"$r/Makefile"
 }
 
 upstream_fixture upstream-gomod-meets-floor
-check upstream-gomod-meets-floor 0 "11 pins checked, all at or above Go 1.27.4 and golang.org/x/net v0.60.0"
+check upstream-gomod-meets-floor 0 "10 pins checked, all at or above Go 1.27.4 and golang.org/x/net v0.60.0"
 
 upstream_fixture upstream-gomod-meets-floor-indirect
 edit Dockerfile 's/golang.org\/x\/net v0.62.0\$" go.mod/golang.org\/x\/net v0.62.0 \/\/ indirect$" go.mod/g'
-check upstream-gomod-meets-floor-indirect 0 "11 pins checked"
+check upstream-gomod-meets-floor-indirect 0 "10 pins checked"
 
 upstream_fixture upstream-gomod-below-floor
 edit Dockerfile 's/golang.org\/x\/net v0.62.0/golang.org\/x\/net v0.59.0/g'
@@ -665,7 +657,7 @@ check upstream-check-in-quoted-backquotes 1 "neither a patch applied by the Dock
 
 upstream_fixture upstream-quoted-substitution-with-inner-quotes
 edit Dockerfile 's/^ && git apply --verbose \/patches\/xray-session-revoke.patch \\$/ \&\& test "$(grep -c "golang.org\/x\/net v" go.mod)" = "1" \&\& git apply --verbose \/patches\/xray-session-revoke.patch \\/'
-check upstream-quoted-substitution-with-inner-quotes 0 "11 pins checked"
+check upstream-quoted-substitution-with-inner-quotes 0 "10 pins checked"
 
 upstream_fixture upstream-later-go-get-same-run
 edit Dockerfile 's/^ && grep -q "golang.org\/x\/net v0.62.0\$" go.mod$/ \&\& grep -q "golang.org\/x\/net v0.62.0$" go.mod \&\& go get golang.org\/x\/net@v0.50.0/'
@@ -733,7 +725,7 @@ check upstream-workdir-changed-before-check 1 "so the go.mod check need not read
 
 upstream_fixture upstream-one-workdir-before-check
 edit Dockerfile 's@^COPY patches/xray-session-revoke.patch /patches/xray-session-revoke.patch$@WORKDIR /xray-src\nCOPY patches/xray-session-revoke.patch /patches/xray-session-revoke.patch@'
-check upstream-one-workdir-before-check 0 "11 pins checked"
+check upstream-one-workdir-before-check 0 "10 pins checked"
 
 upstream_fixture upstream-shell-instruction
 edit Dockerfile 's@^RUN go build -o /out/xray ./main$@SHELL ["/bin/sh", "-c", "cd /other \&\& sh -c \\"$0\\""]\nRUN go build -o /out/xray ./main@'
@@ -769,7 +761,7 @@ gomod_patch v0.59.0 v0.61.0 >"$tmp/upstream-later-patch-raises/patches/xray-zz-r
 edit Dockerfile 's/^ && grep -q "golang.org\/x\/net v0.62.0\$" go.mod \\$/ \&\& grep -q "golang.org\/x\/net v0.59.0$" go.mod \\/'
 edit Dockerfile 's@^ && git apply --verbose /patches/xray-session-revoke.patch \\$@ \&\& git apply --verbose /patches/xray-session-revoke.patch \&\& git apply --verbose /patches/xray-zz-raise.patch \\@'
 edit Dockerfile 's/^ && grep -q "golang.org\/x\/net v0.62.0\$" go.mod$/ \&\& grep -q "golang.org\/x\/net v0.61.0$" go.mod/'
-check upstream-later-patch-raises 0 "11 pins checked"
+check upstream-later-patch-raises 0 "10 pins checked"
 
 upstream_fixture upstream-check-contradicts-patch-order
 edit Dockerfile 's/^ && grep -q "golang.org\/x\/net v0.62.0\$" go.mod$/ \&\& grep -q "golang.org\/x\/net v0.63.0$" go.mod/'
@@ -825,7 +817,7 @@ check goenv-env 1 "which sets GOTOOLCHAIN to something other than local or sets 
 
 fixture gotoolchain-local-accepted
 edit Dockerfile 's@^RUN go build -o /out/xray ./main$@ENV GOTOOLCHAIN=local\nRUN go build -o /out/xray ./main@'
-check gotoolchain-local-accepted 0 "11 pins checked"
+check gotoolchain-local-accepted 0 "10 pins checked"
 
 fixture stage-xray-builder-twice
 printf "\nFROM --platform=\$BUILDPLATFORM golang:1.27.4-alpine@%s AS Xray-Builder\nRUN go build -o /out/xray ./main\n" "$digest" >>"$tmp/stage-xray-builder-twice/Dockerfile"
@@ -837,7 +829,7 @@ check xray-copied-from-other-stage 1 "the Dockerfile copies /usr/local/bin/xray 
 
 fixture xray-copied-from-xray-builder
 printf 'COPY --from=xray-builder /out/xray /usr/local/bin/xray\n' >>"$tmp/xray-copied-from-xray-builder/Dockerfile"
-check xray-copied-from-xray-builder 0 "11 pins checked"
+check xray-copied-from-xray-builder 0 "10 pins checked"
 
 inject_before() {
   upstream_fixture "$1"
@@ -989,14 +981,14 @@ check xray-path-env-xray-builder 1 "which sets XRAY_EXECUTABLE_PATH"
 fixture_before goflags-env-builder 'RUN make build' 'ENV GOFLAGS=-mod=mod'
 check goflags-env-builder 1 "which sets GOFLAGS"
 
-fixture_before goflags-arg-singbox-builder 'RUN go build ./cmd/sing-box' 'ARG GOFLAGS=-mod=mod'
-check goflags-arg-singbox-builder 1 "which sets GOFLAGS"
+fixture_before goflags-arg-builder 'RUN make build' 'ARG GOFLAGS=-mod=mod'
+check goflags-arg-builder 1 "which sets GOFLAGS"
 
 fixture_before goflags-run-export-builder 'RUN make build' 'RUN export GOFLAGS=-mod=mod && make build'
 check goflags-run-export-builder 1 "which sets GOFLAGS"
 
-fixture_before goflags-run-assignment-singbox-builder 'RUN go build ./cmd/sing-box' 'RUN GOFLAGS=-mod=mod go build ./cmd/sing-box'
-check goflags-run-assignment-singbox-builder 1 "which sets GOFLAGS"
+fixture_before goflags-run-assignment-builder 'RUN make build' 'RUN GOFLAGS=-mod=mod make build'
+check goflags-run-assignment-builder 1 "which sets GOFLAGS"
 
 later_run comment-continuation-build $'# note \\\nRUN go build -toolexec=/tmp/t -o /out/xray ./main'
 check comment-continuation-build 1 "$not_allowed"
@@ -1138,17 +1130,17 @@ fixture builder-goenv
 edit Dockerfile 's@^RUN make build$@ENV GOENV=/tmp/x\nRUN make build@'
 check builder-goenv 1 "the Dockerfile builder stage runs 'ENV GOENV=/tmp/x', $toolchain_env"
 
-fixture singbox-gotoolchain-auto
-edit Dockerfile 's@^RUN go build ./cmd/sing-box$@ENV GOTOOLCHAIN=auto\nRUN go build ./cmd/sing-box@'
-check singbox-gotoolchain-auto 1 "the Dockerfile singbox-builder stage runs 'ENV GOTOOLCHAIN=auto', $toolchain_env"
+fixture builder-gotoolchain-auto
+edit Dockerfile 's@^RUN make build$@ENV GOTOOLCHAIN=auto\nRUN make build@'
+check builder-gotoolchain-auto 1 "the Dockerfile builder stage runs 'ENV GOTOOLCHAIN=auto', $toolchain_env"
 
-fixture singbox-go-env-write-toolchain
-edit Dockerfile 's@^RUN go build ./cmd/sing-box$@RUN go env -w GOTOOLCHAIN=go1.27.0\nRUN go build ./cmd/sing-box@'
-check singbox-go-env-write-toolchain 1 "the Dockerfile singbox-builder stage runs 'go env -w GOTOOLCHAIN=go1.27.0', $toolchain_env"
+fixture builder-go-env-write-toolchain
+edit Dockerfile 's@^RUN make build$@RUN go env -w GOTOOLCHAIN=go1.27.0\nRUN make build@'
+check builder-go-env-write-toolchain 1 "the Dockerfile builder stage runs 'go env -w GOTOOLCHAIN=go1.27.0', $toolchain_env"
 
 fixture builder-gotoolchain-local-accepted
 edit Dockerfile 's@^RUN make build$@ENV GOTOOLCHAIN=local\nRUN make build@'
-check builder-gotoolchain-local-accepted 0 "11 pins checked"
+check builder-gotoolchain-local-accepted 0 "10 pins checked"
 
 into_bin="so it can create /usr/local/bin/xray without the xray-builder stage"
 
@@ -1217,14 +1209,14 @@ final-copy-dotenv|COPY .env.example /app/.env
 final-copy-dotenv-relative|COPY --from=filter-assets /assets/pgfilter_index.json .env
 final-copy-app-other|COPY --from=builder /src/main /app/main2
 final-copy-dot-segment-app|COPY --from=builder /src/main /app/./.env
-final-copy-flag|COPY --chmod=755 --from=singbox-builder /out/sing-box /usr/local/bin/sing-box
+final-copy-flag|COPY --chmod=755 --from=builder /src/main /app/main
 final-copy-share-other|COPY --from=builder /src/main /usr/local/share/xray/xray
 EOF
 
 fixture final-copy-real-set
 printf '%s\n' 'WORKDIR /app' 'COPY --from=builder /src/main /app/main' 'COPY --from=xray-builder /out/xray /usr/local/bin/xray' \
   'COPY --from=geo-assets /geo/geoip.dat /usr/local/share/xray/geoip.dat' 'COPY --from=geo-assets /geo/geosite.dat /usr/local/share/xray/geosite.dat' \
-  'COPY --from=singbox-builder /out/sing-box /usr/local/bin/sing-box' 'COPY --from=filter-assets /assets/pgfilter.dat /usr/local/share/xray/pgfilter.dat' \
+  'COPY --from=filter-assets /assets/pgfilter.dat /usr/local/share/xray/pgfilter.dat' \
   'COPY  --from=filter-assets   /assets/pgfilter_index.json /usr/local/share/xray/pgfilter_index.json' >>"$tmp/final-copy-real-set/Dockerfile"
 check final-copy-real-set 0 "pins checked"
 
@@ -1261,7 +1253,7 @@ edit .github/workflows/publish-release.yml 's/1.27.4/1.26.6/'
 edit Dockerfile 's/golang:1.27.4-alpine/golang:1.26.6-alpine/'
 edit Dockerfile.wireguard 's/golang:1.27.4-alpine/golang:1.26.6-alpine/'
 gomod_patch v0.58.0 v0.59.0 >"$tmp/base-tree-shape/patches/xray-x-net-0.60.0.patch"
-check base-tree-shape 1 "12 problems in 12 pins"
+check base-tree-shape 1 "11 problems in 11 pins"
 
 printf 'test-toolchain-floor: %d passed, %d failed\n' "$pass" "$failed"
 [ "$failed" = 0 ]

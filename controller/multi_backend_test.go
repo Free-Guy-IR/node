@@ -149,7 +149,7 @@ func TestQueueUserAllReachesEveryBackend(t *testing.T) {
 	primary := &queueingBackend{}
 	extraQueued := &queueingBackend{}
 	extraPlain := &recordingBackend{}
-	c := controllerWithExtras(primary, common.BackendType_SING_BOX,
+	c := controllerWithExtras(primary, common.BackendType_XRAY,
 		extraBackend{backendType: common.BackendType_L2TP, backend: extraQueued},
 		extraBackend{backendType: common.BackendType_OPEN_VPN, backend: extraPlain})
 
@@ -254,7 +254,7 @@ func TestOnlineIpListsAreUnionedKeepingTheNewestTimestamp(t *testing.T) {
 }
 
 func TestXrayIsRefusedAsAnExtraBackend(t *testing.T) {
-	c := controllerWithExtras(&recordingBackend{}, common.BackendType_SING_BOX)
+	c := controllerWithExtras(&recordingBackend{}, common.BackendType_WIREGUARD)
 
 	err := c.AttachBackend(context.Background(), &common.Backend{Type: common.BackendType_XRAY})
 	if !errors.Is(err, ErrBackendTypeNotShareable) {
@@ -304,10 +304,10 @@ func TestDetachShutsTheBackendDownAndForgetsIt(t *testing.T) {
 func TestBackendTypesListsPrimaryFirst(t *testing.T) {
 	c := controllerWithExtras(&recordingBackend{}, common.BackendType_XRAY,
 		extraBackend{backendType: common.BackendType_L2TP, backend: &recordingBackend{}},
-		extraBackend{backendType: common.BackendType_SING_BOX, backend: &recordingBackend{}})
+		extraBackend{backendType: common.BackendType_OPEN_VPN, backend: &recordingBackend{}})
 
 	types := c.BackendTypes()
-	want := []common.BackendType{common.BackendType_XRAY, common.BackendType_L2TP, common.BackendType_SING_BOX}
+	want := []common.BackendType{common.BackendType_XRAY, common.BackendType_L2TP, common.BackendType_OPEN_VPN}
 	if len(types) != len(want) {
 		t.Fatalf("expected %d backends, got %v", len(want), types)
 	}
@@ -324,7 +324,7 @@ func TestShutdownExtrasStopsEveryExtraBackend(t *testing.T) {
 	primary := &recordingBackend{}
 	c := controllerWithExtras(primary, common.BackendType_XRAY,
 		extraBackend{backendType: common.BackendType_L2TP, backend: first},
-		extraBackend{backendType: common.BackendType_SING_BOX, backend: second})
+		extraBackend{backendType: common.BackendType_OPEN_VPN, backend: second})
 
 	c.shutdownExtras()
 
@@ -357,7 +357,7 @@ func TestUnsupportedStatTypeIsNotLoggedAsAFailure(t *testing.T) {
 
 	mixed := joinBackendErrors([]backendResult[any]{
 		{backendType: common.BackendType_WIREGUARD, err: notSupported},
-		{backendType: common.BackendType_SING_BOX, err: realFailure},
+		{backendType: common.BackendType_OPEN_VPN, err: realFailure},
 	})
 	unexpected := 0
 	for _, err := range mixed {
@@ -398,7 +398,7 @@ func TestAttachBuiltInstallsAtMostOnePerTypeUnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			errs[i] = c.attachBuilt(common.BackendType_SING_BOX, built[i])
+			errs[i] = c.attachBuilt(common.BackendType_OPEN_VPN, built[i])
 		}(i)
 	}
 	wg.Wait()
@@ -466,10 +466,10 @@ func TestAttachBuiltRejectsASecondOfTheSameTypeAndShutsItDown(t *testing.T) {
 	primary := &recordingBackend{name: "primary"}
 	first := &recordingBackend{name: "first"}
 	c := controllerWithExtras(primary, common.BackendType_XRAY,
-		extraBackend{backendType: common.BackendType_SING_BOX, backend: first})
+		extraBackend{backendType: common.BackendType_OPEN_VPN, backend: first})
 
 	second := &recordingBackend{name: "second"}
-	err := c.attachBuilt(common.BackendType_SING_BOX, second)
+	err := c.attachBuilt(common.BackendType_OPEN_VPN, second)
 	if err == nil {
 		t.Fatal("attaching a second backend of a type already present must fail")
 	}

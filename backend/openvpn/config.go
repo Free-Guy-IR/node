@@ -19,11 +19,6 @@ type PKI struct {
 	TLSCryptKey string `json:"tls_crypt_key"`
 }
 
-// InstanceConfig describes one OpenVPN server process ("instance"): one
-// listening proto/port/tun-device combination. This is the OpenVPN analogue
-// of a sing-box "inbound" or an xray inbound - user.go matches against
-// InstanceConfig.Tag exactly the way singbox/xray match a user's Inbounds
-// against an inbound tag.
 type InstanceConfig struct {
 	Tag             string   `json:"tag"`
 	Protocol        string   `json:"protocol"`
@@ -87,11 +82,6 @@ const (
 	defaultVerb      = 3
 )
 
-// NewConfig parses and validates raw OpenVPN backend config JSON (see the
-// package doc comment in openvpn.go for the exact shape). Mirrors
-// singbox.NewConfig's validation style: clear, specific error messages and
-// fail fast on anything that would otherwise start a broken or ambiguous set
-// of OpenVPN processes.
 func NewConfig(raw string) (*Config, error) {
 	var cfg Config
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {

@@ -25,11 +25,6 @@ import (
 	"github.com/pasarguard/node/config"
 )
 
-// discoverOpenVPNBinary looks for a real openvpn binary to run the live
-// smoke test against. It skips the test rather than failing when none is
-// found, mirroring backend/singbox/smoke_test.go's discoverSingBoxBinary -
-// this needs a real subprocess, a real tun device, and root, and has no
-// business running in an ordinary CI environment.
 func discoverOpenVPNBinary(t *testing.T) string {
 	t.Helper()
 

@@ -23,16 +23,6 @@ type ProcessInfo struct {
 	IsZombie bool
 }
 
-// findOpenVPNProcesses finds running openvpn processes matching
-// executablePath whose command line references configPath as their
-// "--config" argument.
-//
-// Unlike backend/singbox's findSingBoxProcesses (which only ever has to find
-// at most one sing-box process for the whole backend), this backend runs one
-// openvpn process per configured instance, so matching by executable path
-// alone would risk attributing (and potentially killing) a sibling
-// instance's healthy process during cleanup. Matching the config path out of
-// /proc/<pid>/cmdline disambiguates between instances.
 func findOpenVPNProcesses(executablePath, configPath string) ([]ProcessInfo, error) {
 	absExe, err := filepath.Abs(executablePath)
 	if err != nil {
@@ -145,12 +135,6 @@ func findOpenVPNProcessesFromProc(absExe, absConfig string) ([]ProcessInfo, erro
 
 	return processes, nil
 }
-
-// killProcessTree, getProcessGroupID, verifyProcessDead, isProcessRunning,
-// and pathsMatch mirror backend/singbox/process_unix.go (generic
-// process-management helpers with no openvpn-specific logic - this repo does
-// not share such helpers between backend packages, see log.go's doc
-// comment).
 
 func killProcessTree(pid int) error {
 	proc, err := os.FindProcess(pid)

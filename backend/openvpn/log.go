@@ -11,10 +11,6 @@ import (
 
 // logRing is a small fixed-size circular buffer of recent log lines, used to
 // give context (e.g. in an error returned to the caller) when startup fails.
-// Mirrors backend/singbox/log.go's logRing exactly (kept as an independent
-// copy rather than a shared import - this repo does not share internal
-// helper packages between backend implementations; xray and singbox each
-// carry their own near-identical process/log helpers too).
 type logRing struct {
 	mu    sync.Mutex
 	lines []string
@@ -125,9 +121,6 @@ func (p *instanceProcess) recordLog(line string) {
 	}
 }
 
-// isStartupFailureLog is a best-effort heuristic for detecting fatal openvpn
-// startup errors from its log output, analogous to backend/singbox/log.go's
-// isStartupFailureLog and backend/xray/startup_diagnostics.go's.
 func isStartupFailureLog(line string) bool {
 	lower := strings.ToLower(line)
 

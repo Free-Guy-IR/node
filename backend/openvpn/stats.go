@@ -211,13 +211,6 @@ func (b *Backend) GetStats(ctx context.Context, request *common.StatRequest) (*c
 	}
 }
 
-// GetSysStats reports the controlling node process's own Go runtime stats.
-// OpenVPN's management interface exposes no analogue of xray/sing-box's
-// in-process runtime-stats API (there is no "report your own memory/GC
-// stats" command in the management protocol) - the same situation WireGuard
-// is in (see backend/wireguard/stats.go's GetSysStats), so - like WireGuard -
-// this reports the node process's own stats as the best available proxy for
-// backend health/resource usage.
 func (b *Backend) GetSysStats(ctx context.Context) (*common.BackendStatsResponse, error) {
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
@@ -240,13 +233,6 @@ func (b *Backend) GetSysStats(ctx context.Context) (*common.BackendStatsResponse
 	}, nil
 }
 
-// GetUserOnlineStats reports how many concurrent sessions email has open
-// across all instances right now, read live off each instance's
-// ManagementClient. Unlike sing-box's GetUserOnlineStats
-// (backend/singbox/stats.go), which always reports 0 because sing-box's
-// v2ray_api has no online concept to query, OpenVPN's management interface
-// gives a real answer via CLIENT:ESTABLISHED/DISCONNECT tracking (see
-// management.go).
 func (b *Backend) GetUserOnlineStats(ctx context.Context, email string) (*common.OnlineStatResponse, error) {
 	b.mu.RLock()
 	instances := make([]*instanceProcess, 0, len(b.instances))
@@ -302,14 +288,6 @@ func (b *Backend) GetUserOnlineIpListStats(ctx context.Context, email string) (*
 	return &common.StatsOnlineIpListResponse{Name: email, Ips: ips}, nil
 }
 
-// GetOutboundsLatency is a stub for the same reason sing-box's is
-// (backend/singbox/stats.go): OpenVPN, like a single Hysteria2 inbound, has
-// no "outbound" concept at all to probe - a server instance either accepts
-// tunneled traffic or it doesn't, there's nothing analogous to xray's
-// multi-outbound egress selection to measure latency against. Returns an
-// empty, non-error response so callers relying on the Backend interface
-// degrade gracefully instead of failing hard; a real implementation is out
-// of scope.
 func (b *Backend) GetOutboundsLatency(ctx context.Context, request *common.LatencyRequest) (*common.LatencyResponse, error) {
 	return &common.LatencyResponse{Latencies: []*common.Latency{}}, nil
 }

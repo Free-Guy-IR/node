@@ -15,41 +15,6 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} make NAME=main build
 
-# --- sing-box (Hysteria2) builder ---
-# Built from source rather than using the official prebuilt sing-box release binary:
-# official releases are not compiled with the "with_v2ray_api" tag, which this node's
-# backend/singbox stats client (v2ray-api gRPC, see backend/singbox and config.go's
-# SINGBOX_EXECUTABLE_PATH) requires to report per-user traffic. Version and tag set are
-# pinned to match what was built and traffic-tested (incl. Salamander-obfuscated
-# Hysteria2 against real QUIC-blocking ISPs) for this fork.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS singbox-builder
-
-ARG TARGETOS
-ARG TARGETARCH
-ARG SINGBOX_VERSION=v1.13.21
-ARG SINGBOX_TAGS=with_quic,with_utls,with_clash_api,with_v2ray_api,http2legacy
-# Our fork of sing-box v1.13.14: adds a clash_api PUT /hysteria2/users endpoint so
-# Hysteria2 user changes apply live, without restarting the core (no dropped sessions).
-ARG SINGBOX_REPO=https://github.com/Free-Guy-IR/sing-box.git
-ARG SINGBOX_BRANCH=main
-ARG SINGBOX_COMMIT=f92b2cdb67bcb5e14b3b404f6fc5e43286c2688d
-
-RUN apk update && apk add --no-cache git
-
-COPY scripts/singbox_http2_guard.sh /singbox_http2_guard.sh
-
-WORKDIR /singbox-src
-RUN git init -q . \
- && git remote add origin ${SINGBOX_REPO} \
- && git fetch -q --depth 1 origin ${SINGBOX_COMMIT} \
- && git checkout -q FETCH_HEAD \
- && test "$(git rev-parse HEAD)" = "${SINGBOX_COMMIT}"
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} sh /singbox_http2_guard.sh "${SINGBOX_TAGS}"
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
-    -tags "${SINGBOX_TAGS}" \
-    -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${SINGBOX_VERSION}' -s -w -buildid=" \
-    -o /out/sing-box ./cmd/sing-box
-
 # --- xray builder ---
 # Built from source rather than using the prebuilt release binary installed by
 # make install_xray: Xray's commander starts its gRPC server with no options, so it
@@ -58,8 +23,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 # that server the same 64 MiB this node already allows elsewhere. The build applies the
 # patch and then greps for the result, so a patch that stops applying fails the build
 # instead of silently shipping an unpatched core. The source is pinned to a commit and
-# the checkout is asserted against it, the same way the sing-box stage does, because a
-# git tag can be moved and a tag alone would not tell us we built what we reviewed.
+# the checkout is asserted against it, because a git tag can be moved and a tag alone
+# would not tell us we built what we reviewed.
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS xray-builder
 
 ARG TARGETOS
@@ -368,7 +333,6 @@ COPY --from=builder /src/main /app/main
 COPY --from=xray-builder /out/xray /usr/local/bin/xray
 COPY --from=geo-assets /geo/geoip.dat /usr/local/share/xray/geoip.dat
 COPY --from=geo-assets /geo/geosite.dat /usr/local/share/xray/geosite.dat
-COPY --from=singbox-builder /out/sing-box /usr/local/bin/sing-box
 COPY --from=filter-assets /assets/pgfilter.dat /usr/local/share/xray/pgfilter.dat
 COPY --from=filter-assets /assets/pgfilter_index.json /usr/local/share/xray/pgfilter_index.json
 

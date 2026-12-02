@@ -14,33 +14,6 @@ import (
 	"time"
 )
 
-// ManagementClient talks OpenVPN's line-based management-interface protocol
-// over one instance's Unix domain socket (see render.go's "management
-// <path> unix" / "management-client-auth" directives). It is the only piece
-// of this package with no precedent elsewhere in this codebase - every other
-// backend's equivalent (xray's HandlerService, sing-box's v2ray_api) is a
-// typed gRPC API; OpenVPN's management interface is a bare line-oriented text
-// protocol multiplexing three kinds of traffic on one connection:
-//
-//  1. synchronous command/response ("status 2" -> multi-line reply ending in
-//     a line that is just "END", or a single "SUCCESS: ..."/"ERROR: ..."
-//     line);
-//  2. asynchronous, unprompted "real-time" notifications, always prefixed
-//     with ">" (">CLIENT:CONNECT,...", ">BYTECOUNT_CLI:...", etc.) that can
-//     arrive interleaved with a command's response at any time; and
-//  3. commands we issue in reaction to a real-time notification
-//     ("client-auth"/"client-deny" in response to ">CLIENT:CONNECT") that we
-//     must NOT wait for a reply to, since the only goroutine that could ever
-//     read that reply is the one currently blocked sending the command - see
-//     writeLine vs sendCommand below.
-//
-// A single background goroutine (readLoop/consume) is the sole reader of the
-// connection for its whole lifetime; it reconnects (with backoff, up to a
-// bounded number of attempts) if the connection drops before Close is
-// called, so a transient management-socket hiccup doesn't require the whole
-// openvpn process to be restarted (process.go handles the process actually
-// dying separately, by tearing this client down and building a fresh one on
-// the next Start - see instanceProcess.Restart).
 type ManagementClient struct {
 	tag        string
 	socketPath string

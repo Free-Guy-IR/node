@@ -26,7 +26,6 @@ type BackendType int32
 const (
 	BackendType_XRAY      BackendType = 0
 	BackendType_WIREGUARD BackendType = 1
-	BackendType_SING_BOX  BackendType = 2
 	BackendType_OPEN_VPN  BackendType = 3
 	BackendType_L2TP      BackendType = 5
 )
@@ -36,14 +35,12 @@ var (
 	BackendType_name = map[int32]string{
 		0: "XRAY",
 		1: "WIREGUARD",
-		2: "SING_BOX",
 		3: "OPEN_VPN",
 		5: "L2TP",
 	}
 	BackendType_value = map[string]int32{
 		"XRAY":      0,
 		"WIREGUARD": 1,
-		"SING_BOX":  2,
 		"OPEN_VPN":  3,
 		"L2TP":      5,
 	}
@@ -1354,8 +1351,6 @@ func (x *Hysteria) GetAuth() string {
 	return ""
 }
 
-// sing-box Hysteria2 inbound user credential (distinct from xray-core's
-// native "Hysteria" v1 auth string above — Hysteria2 uses a password).
 type Hysteria2 struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Password      string                 `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
@@ -2987,13 +2982,12 @@ const file_common_service_proto_rawDesc = "" +
 	"\brule_tag\x18\x01 \x01(\tR\aruleTag\"Z\n" +
 	"\x1dOverrideBalancerTargetRequest\x12!\n" +
 	"\fbalancer_tag\x18\x01 \x01(\tR\vbalancerTag\x12\x16\n" +
-	"\x06target\x18\x02 \x01(\tR\x06target*[\n" +
+	"\x06target\x18\x02 \x01(\tR\x06target*]\n" +
 	"\vBackendType\x12\b\n" +
 	"\x04XRAY\x10\x00\x12\r\n" +
 	"\tWIREGUARD\x10\x01\x12\f\n" +
-	"\bSING_BOX\x10\x02\x12\f\n" +
 	"\bOPEN_VPN\x10\x03\x12\b\n" +
-	"\x04L2TP\x10\x05\"\x04\b\x04\x10\x04*\aMTPROTO*_\n" +
+	"\x04L2TP\x10\x05\"\x04\b\x04\x10\x04\"\x04\b\x02\x10\x02*\aMTPROTO*\bSING_BOX*_\n" +
 	"\bStatType\x12\r\n" +
 	"\tOutbounds\x10\x00\x12\f\n" +
 	"\bOutbound\x10\x01\x12\f\n" +

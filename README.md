@@ -14,7 +14,7 @@
     </a>
 </p>
 
-> Note: This is the [Free-Guy-IR](https://github.com/Free-Guy-IR) fork of the original [PasarGuard node](https://github.com/Free-Guy-IR/node), extended with sing-box (Hysteria2), OpenVPN, and L2TP/IPsec backend support.
+> Note: This is the [Free-Guy-IR](https://github.com/Free-Guy-IR) fork of the original [PasarGuard node](https://github.com/Free-Guy-IR/node), extended with OpenVPN and L2TP/IPsec backend support.
 
 # One-Click Installation (Recommended)
 The easiest way to install PasarGuard Node is using our automated installation script:
@@ -41,7 +41,7 @@ node-eu-1 edit-env
 
 You can run any other subcommand for that same node with the same prefix (`node-eu-1 ...`).
 
-> ⚠️ **Important:** Never reuse ports between nodes. The connection port and every core's inbound/instance ports (Xray, sing-box, OpenVPN, ...) attached to each node must be completely unique per node.
+> ⚠️ **Important:** Never reuse ports between nodes. The connection port and every core's inbound/instance ports (Xray, OpenVPN, ...) attached to each node must be completely unique per node.
 
 # Moving a Node to Another Panel
 

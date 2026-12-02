@@ -1,14 +1,15 @@
 # Upstream parity
 
-This fork tracks [PasarGuard/node](https://github.com/PasarGuard/node), and the node image builds three third-party
-upstreams: Xray-core, sing-box and sing-quic. It built mtg too until the MTProto backend was removed on 2026-11-10.
+This fork tracks [PasarGuard/node](https://github.com/PasarGuard/node), and the node image builds one third-party
+upstream: Xray-core. It built sing-box and sing-quic too until feature 004 removed the sing-box server core (ordered on
+2026-12-01), and mtg until the MTProto backend was removed on 2026-11-10.
 This page records which upstream changes the fork has taken, which it has refused and why, and which upstream work is still pending. The daily drift check (`scripts/upstream_drift.sh`, run
 by `.github/workflows/upstream-drift.yml`) keeps it honest. It fails when an item is neither ported nor waived with a
 reason. An item is any of these:
 
 - a commit on any PasarGuard/node branch or tag;
-- a published security advisory of any of the four repositories;
-- a security-looking commit on any active branch of the three third-party upstreams;
+- a published security advisory of either repository, PasarGuard/node or Xray-core;
+- a security-looking commit on any active branch of the third-party upstream;
 - a third-party release published after our pin.
 
 State as of 2026-09-24, release 0.6.21. The PasarGuard/node section was re-checked on 2026-10-07 (see
@@ -309,11 +310,14 @@ Of the 44 upstream tags on 2026-11-02, the 42 from `v0.0.1` to `v0.5.4` are in t
 are not merged; their commits are ported or waived one by one.
 
 PR #61, "add MTProto proxy backend via telemt", is open and not merged. It adds `MTPROTO = 2` to `BackendType` and a
-telemt-based backend. The fork ran its own mtg-based MTProto backend as `MTPROTO = 4` until 2026-11-10, when the owner
-had the feature removed; `MTPROTO = 4` and `Proxy mtproto = 9` are now `reserved` in `common/service.proto` so no later
-field reuses them and a node on the previous image stays wire-compatible. The collision that blocks #61 is therefore no
-longer a competing backend but the numbers themselves: upstream's `MTPROTO = 2` is the fork's `SING_BOX = 2` and
-upstream's `Proxy mtproto = 8` is the fork's `open_vpn = 8`. It stays rejected. Revisit it if upstream merges it.
+telemt-based backend, the Telegram proxy. The fork ran its own mtg-based MTProto backend as `MTPROTO = 4` until
+2026-11-10, when the owner had the Telegram proxy removed from the fork, and on 2026-12-02 the owner confirmed that it
+stays out. `MTPROTO = 4` and `Proxy mtproto = 9` are `reserved` in `common/service.proto` so no later field reuses them
+and a node on the previous image stays wire-compatible. #61 is therefore rejected by the owner's decision, and its
+numbers would collide as well: upstream's `MTPROTO = 2` is the fork's `BackendType 2`, which stays reserved by number
+and by name (`SING_BOX`) since feature 004 removed that backend, and upstream's `Proxy mtproto = 8` is the fork's
+`open_vpn = 8`. If upstream merges it, only its changes outside the MTProto backend are reviewed; the same holds for
+#120 on `dev`, whose generic retry-later sync error is ported or refused on its own once a release contains it.
 
 Open upstream pull requests whose heads live on contributors' forks are not branches of PasarGuard/node, so the check
 does not see them. On 2026-09-24 they were:
@@ -331,31 +335,28 @@ until they are ported or waived.
 
 ## Third-party upstreams
 
-The node image also builds three third-party upstreams. U6 (2026-09-24) found two HIGH Xray fixes that had shipped
-upstream months after our pin, and nothing had noticed them. The drift check therefore watches these upstreams too.
+The node image also builds one third-party upstream, Xray-core. U6 (2026-09-24) found two HIGH Xray fixes that had
+shipped upstream months after our pin, and nothing had noticed them. The drift check therefore watches it too.
 
 ### Pins
 
-The script reads every pin from the checked commit, never from a hardcoded value, through the same Dockerfile reader as the xray build (so a declaration on a continuation line or behind a CRLF counts), and the way docker resolves it: from the `ARG` declaration in the stage that builds (`xray-builder` for `XRAY_COMMIT`, `singbox-builder` for the sing-box pins), falling back to a global declaration only when that stage declares the `ARG` without a value. Two declarations with a value in that stage, or two global ones it falls back to, stop the run with exit 2, and so does a Dockerfile in which that stage does not exist the way docker reads it (a continuation line can swallow its `FROM`):
+The script reads every pin from the checked commit, never from a hardcoded value, through the same Dockerfile reader as the xray build (so a declaration on a continuation line or behind a CRLF counts), and the way docker resolves it: from the `ARG` declaration in the stage that builds (`xray-builder` for `XRAY_COMMIT`), falling back to a global declaration only when that stage declares the `ARG` without a value. Two declarations with a value in that stage, or two global ones it falls back to, stop the run with exit 2, and so does a Dockerfile in which that stage does not exist the way docker reads it (a continuation line can swallow its `FROM`):
 
 | component | upstream | pin read from | pin on 2026-11-15 | line branch |
 |---|---|---|---|---|
 | `xray` | XTLS/Xray-core | `Dockerfile` `ARG XRAY_COMMIT` | `d2758a023cd7` (`v26.3.27`), held for the v0.8.25 rollout while `go.mod` stays on `676eaf66f8f0` (`v26.11.9`); see [State on 2026-11-15](#state-on-2026-11-15-the-xray-binary-is-held-on-v26327-for-the-v0825-rollout) | `main` |
-| `sing-box` | SagerNet/sing-box | `Dockerfile` `ARG SINGBOX_VERSION`, an upstream tag | `v1.13.21` (`628cb31ffa79`); fork `SINGBOX_COMMIT` `f92b2cdb67bc` | `oldstable` |
-| `sing-quic` | SagerNet/sing-quic | the `require` line of the sing-box fork's `go.mod` at `SINGBOX_COMMIT`, fetched from `SINGBOX_REPO` | `v0.6.5` (`d83826c306d7`) | `main` |
 
 Retired on 2026-11-10: `mtg` (9seconds/mtg) was read from the node `go.mod` `require` of
 `github.com/9seconds/mtg/v2`. The MTProto backend was removed that day, `go mod tidy` dropped the `require` and the
 `replace` of Free-Guy-IR/mtg with it, and `mtg` was removed from the drift check's components, so the node no longer
 links or pins mtg.
 
-Two rules keep the pins honest:
+Retired in feature 004: `sing-box` (SagerNet/sing-box, read from `Dockerfile` `ARG SINGBOX_VERSION`) and `sing-quic`
+(SagerNet/sing-quic, read from the `require` line of the sing-box fork's `go.mod` at `SINGBOX_COMMIT`). The owner had
+the sing-box server core removed («کامل بردارش», 2026-12-01): `backend/singbox`, the `singbox-builder` stage and its
+binary left the node, so nothing reads those pins any more. Both left the drift check's components, and their 42
+commit waivers and their one advisory waiver left `.github/upstream-waivers.txt`.
 
-- **sing-box.** The fork is a squashed import, so reachability cannot tell which upstream release it is based on.
-  `SINGBOX_VERSION` must always name the upstream release the fork's tree is based on.
-- **sing-quic.** The sing-box fork `replace`s sing-quic with its `third_party` copy, which makes the `require` line
-  inert, so nothing else keeps it honest. When the vendored copy is upgraded, the `require` line must be bumped to the
-  same version.
 ### Rules
 
 For each component the script fetches every upstream branch and tag. It fetches commit objects only
@@ -464,8 +465,8 @@ Why the rules look like this:
     The check's awk programs use no regular-expression interval such as `{64}`, because mawk 1.3.4 20200120 (the
     awk of Ubuntu 22.04) reads one as plain text and would refuse every digest-pinned builder. A test runs the check
     under an awk that rejects any program with an interval.
-  It then counts only for the xray component. A header in a patch that nothing applies, or one that names a node,
-  sing-box or sing-quic commit, ports nothing; those components are ported by commit trailers.
+  It then counts only for the xray component. A header in a patch that nothing applies, or one that names a node
+  commit, ports nothing; node commits are ported by commit trailers.
 - **Carried in 0.6.21.** The Xray patch files and commits of 0.6.21 carry `Upstream:` lines for:
   - `e5a9fb752e0dcc127dd1740316c853571c16052f` and `8f15190c230fe6975c9b18e31316c6bc494f3863`, the QUIC sniffer;
   - `711aea4e34b0a00073d2fea6577f28a5d7c9b5eb`, trusted X-Forwarded-For;
@@ -487,10 +488,6 @@ Why the rules look like this:
     `8f15190` name them.
   - `598bde7` is not carried: its race is fixed by a fork patch with no `Upstream:` line, see
     [Fork deviations in the Xray build](#fork-deviations-in-the-xray-build).
-- **sing-box and sing-quic.** The normal port is a pin move: the fork is rebased on a newer release, and
-  `SINGBOX_VERSION` or the `require` line is bumped. The items then become reachable from the pin and disappear. A
-  single fix cherry-picked into the fork without a pin move needs an `Upstream:` line in the node commit that moves
-  `SINGBOX_COMMIT`.
 
 ### State on 2026-09-24
 
@@ -1233,13 +1230,6 @@ The scheduled drift run on `main` (`92a8aa57afcf`, v0.8.25) has been red since 2
 
 ### Not covered
 
-- **SagerNet/sing, sing-vmess, grpc-go and other Go dependencies.** The sing-box fork vendors or requires them. The
-  govulncheck CI job scans the node module and, since 2026-11-22, the Xray binary, but not sing-box, so it does not
-  cover them. On 2026-10-10, govulncheck v1.8.0 with
-  Go 1.26.9 on `./cmd/sing-box` at `SINGBOX_COMMIT` `4a87f50`, with the image's build tags, found no standard library
-  id. It found 20 symbol-reachable ids in x/net 0.50.0, x/crypto 0.48.0 (ssh), x/text 0.34.0 and grpc 1.79.1. The
-  node binds the sing-box gRPC and clash APIs to 127.0.0.1 and serves Hysteria2 over QUIC, so their HTTP/2 server paths
-  are reachable only from the host itself. Moving the sing-box fork's dependencies is a separate, open decision.
 - **Open pull requests on contributors' forks** (listed above).
 - **Pre-release tags** (alpha, beta, rc). Their commits are covered by rule 2 on the active branches.
 - **Alpine packages.** Since 0.6.21 the alpine and golang base images are pinned by digest, and the geo data comes from
@@ -1646,8 +1636,7 @@ shipped.
 ### FORK DEVIATION: freedom refuses the local host for user inbounds (patches/xray-freedom-local-host.patch)
 
 - **Why:** the node's port-only API guard closes the API and metric ports, but a user could still reach any other
-  loopback port, such as the sing-box extras' v2ray_api and clash_api ports that FindFreePort picks at runtime,
-  through a name that resolves to 127.0.0.1 when a panel rule matches in the first routing pass.
+  loopback port through a name that resolves to 127.0.0.1 when a panel rule matches in the first routing pass.
 - **What:** freedom refuses a loopback (127.0.0.0/8, `::1`, IPv4-mapped loopback) or unspecified (`0.0.0.0`, `::`)
   destination for connections from the vless, vmess, trojan, hysteria, wireguard and shadowsocks inbounds, the names
   those inbounds set in `session.Inbound` at the pin. It checks a literal or freedom-resolved address before dialing;
@@ -1773,7 +1762,7 @@ shipped.
 
 ## The drift check
 
-`scripts/upstream_drift.sh` runs four sections: `node`, `xray`, `sing-box` and `sing-quic`. The node section
+`scripts/upstream_drift.sh` runs two sections: `node` and `xray`. The node section
 fetches every PasarGuard/node branch and tag, pruning deleted ones, into `refs/upstream-drift/node/heads/*` and
 `refs/upstream-drift/node/tags/*`. It then lists every non-merge upstream commit that is reachable from any of them and
 not from the checked commit. The label on each line names the branches that contain the commit, or its tags when no
@@ -1821,9 +1810,9 @@ reachable and never listed. The check exits 0 when nothing is `UNPORTED`, 1 when
 failed fetch, a failed API call, a missing pin, or a malformed waiver.
 
 The release-only rule reads one branch per component, the release line the pin tracks: `main` for Xray-core and
-sing-quic, `oldstable` for sing-box, `master` for mtg, and upstream `main` for the node fork itself. A
+upstream `main` for the node fork itself. A
 security-looking commit after the pin that no tag of that component contains and that its release line does not carry
-is `DEVONLY`: it sits on another branch, including a newer release line such as sing-box `stable`, and it blocks
+is `DEVONLY`: it sits on another branch, and it blocks
 nothing until a tag reaches it. Release completeness is untouched by this: a commit a tag contains stays `UNPORTED`
 wherever else it lives, a commit on the pinned release line stays `UNPORTED` even before it is tagged, and an upstream
 release after the pin is still an item of its own that must be taken or waived by its tag commit.
@@ -1907,8 +1896,8 @@ bash scripts/upstream_drift.sh
 ```
 
 - It needs `git`, `curl` and `jq`. The GitHub API allows 60 unauthenticated requests an hour. A full run makes at least
-  10, one pair per component. With `GITHUB_TOKEN` set, it sends that token instead.
-- `DRIFT_COMPONENTS="node xray"` runs only the named sections. The default is all five.
+  4, one pair per component. With `GITHUB_TOKEN` set, it sends that token instead.
+- `DRIFT_COMPONENTS=node` runs only the named sections. The default is both, `node xray`.
 - `DRIFT_CACHE=<dir>` keeps the third-party repositories and the advisory answers in `<dir>`, instead of a temporary
   directory. `UPSTREAM_FETCH=0` then skips every fetch and API call, and it reuses the node refs and that cache.
 - `DRIFT_TARGET=<ref>` checks another branch or commit instead of `HEAD`.
