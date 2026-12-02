@@ -96,6 +96,9 @@ func (s *Service) trackRequest(next http.Handler) http.Handler {
 		}
 		s.NewRequest()
 		defer s.NewRequest()
+		if r.Method == http.MethodPut && r.URL.Path == userSpeedsPath {
+			s.EndSpeedCapLease()
+		}
 
 		next.ServeHTTP(w, r)
 	})

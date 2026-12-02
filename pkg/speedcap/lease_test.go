@@ -47,3 +47,16 @@ func TestALeaseEndThatCannotSaveClearsNothingAndStaysArmed(t *testing.T) {
 		t.Fatal("a lease that already ended ended a second time")
 	}
 }
+
+func TestAnEndedLeaseLeavesNothingForItsEndToClear(t *testing.T) {
+	s, core := newSyncedStore(t)
+	apply(t, s, core, diff(e("12", 10_000_000, 0, 7)))
+
+	lease := s.ArmLease()
+	s.EndLease()
+	if expired, cleared, err := s.ExpireLease(context.Background(), lease, core.push); expired || cleared != 0 || err != nil {
+		t.Fatalf("the end of a lease the panel had already ended answered expired %v, cleared %d, err %v", expired, cleared, err)
+	}
+	requireCap(t, s, "12", 10_000_000)
+	requireCoreMatches(t, s, core)
+}

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,15 +304,19 @@ func seedLeaseCaps(t *testing.T, c *Controller) {
 	applySpeeds(t, c, speedEntryRequest("13", 20_000_000, 105))
 }
 
-func TestCapsFromAPanelThatKeepsCallingWithoutASnapshotAreClearedAtTheLease(t *testing.T) {
+func TestCapsFromAPanelThatKeepsCallingWithoutASnapshotAreClearedAtTheSecondLeaseCheck(t *testing.T) {
 	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
 	c := leaseController(t, fake, 300*time.Millisecond)
 	seedLeaseCaps(t, c)
 
 	keepPanelTalking(t, c)
+	started := time.Now()
 	startFromPanel(t, c)
 
 	state := waitForTheLeaseToClear(t, c, fake, 3*time.Second)
+	if took := time.Since(started); took < 600*time.Millisecond {
+		t.Fatalf("a panel that keeps calling lost its caps %s after its Start, before the second lease check at 600ms", took.Round(time.Millisecond))
+	}
 	if len(state.Entries) != 0 || state.Floor != 105 {
 		t.Fatalf("after the lease the node holds %+v, want no entries and the floor at the high water 105", state)
 	}
@@ -376,6 +382,22 @@ func TestACoreRestartTheNodeStartsNeitherArmsNorClearsTheLease(t *testing.T) {
 	restartCore()
 	if state := waitForTheLeaseToClear(t, c, fake, 3*time.Second); state.Floor != 110 {
 		t.Fatalf("after a core restart inside the lease the node holds %+v, want no entries and the floor at the high water 110", state)
+	}
+}
+
+func TestOneStrayRequestFromAnOtherwiseSilentPanelKeepsItsCaps(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, 300*time.Millisecond)
+	seedLeaseCaps(t, c)
+
+	startFromPanel(t, c)
+	time.Sleep(210 * time.Millisecond)
+	c.NewRequest()
+	time.Sleep(1100 * time.Millisecond)
+
+	state := requireNodeAndCoreAgree(t, c, fake)
+	if len(state.Entries) != 2 || state.Floor != 100 {
+		t.Fatalf("four leases after a Start that the panel followed with a single request 0.7 lease later, the node holds %+v, want both caps kept at floor 100", state)
 	}
 }
 
@@ -460,6 +482,51 @@ func TestACheckOfAnOlderLeaseNeverReplacesTheTimerOfANewerStartOrOfAClosedNode(t
 	if left != nil {
 		left.Stop()
 		t.Fatal("a check of the lease armed a new timer after the node stopped the lease")
+	}
+}
+
+type hangingSpeedBackend struct {
+	*fakeSpeedBackend
+	hang atomic.Bool
+	hung chan struct{}
+	once sync.Once
+}
+
+func (h *hangingSpeedBackend) PushSpeedCaps(ctx context.Context, change speedcap.Change) error {
+	if h.hang.Load() {
+		h.once.Do(func() { close(h.hung) })
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return h.fakeSpeedBackend.PushSpeedCaps(ctx, change)
+}
+
+func TestAStartDoesNotWaitOutAHungLeaseEndPush(t *testing.T) {
+	h := &hangingSpeedBackend{fakeSpeedBackend: &fakeSpeedBackend{core: speedcap.NewMemoryStore()}, hung: make(chan struct{})}
+	c := &Controller{backend: h, primaryType: common.BackendType_XRAY, speedCaps: speedcap.Open(filepath.Join(t.TempDir(), "speedcaps.json")), speedCapLease: 300 * time.Millisecond, syncDrainGrace: 200 * time.Millisecond}
+	c.newBackend = func(context.Context, *common.Backend, int, int) (backend.Backend, error) { return h, nil }
+	t.Cleanup(c.stopSpeedCapLease)
+	if err := c.speedCaps.Sync(context.Background(), h.PushSpeedCaps); err != nil {
+		t.Fatal(err)
+	}
+	seedLeaseCaps(t, c)
+
+	keepPanelTalking(t, c)
+	h.hang.Store(true)
+	startFromPanel(t, c)
+	select {
+	case <-h.hung:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lease end never pushed to the core")
+	}
+	h.hang.Store(false)
+
+	begin := time.Now()
+	if err := c.ReplaceBackend(context.Background(), &common.Backend{Type: common.BackendType_XRAY}); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(begin); waited > 3*time.Second {
+		t.Fatalf("a Start waited %s behind a lease-end push the core never answered, past the %s drain grace", waited.Round(time.Millisecond), c.syncDrainGrace)
 	}
 }
 

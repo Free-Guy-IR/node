@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/tap"
+
+	"github.com/pasarguard/node/common"
 )
 
 func clientIPFromContext(ctx context.Context) string {
@@ -159,6 +161,9 @@ func trackRequestMiddleware(s *Service) grpc.UnaryServerInterceptor {
 		}
 		s.NewRequest()
 		defer s.NewRequest()
+		if info.FullMethod == common.NodeService_SetUserSpeeds_FullMethodName {
+			s.EndSpeedCapLease()
+		}
 
 		return handler(ctx, req)
 	}

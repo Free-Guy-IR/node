@@ -22,6 +22,8 @@ func New(cfg *config.Config) *Service {
 	return s
 }
 
+const userSpeedsPath = "/user/speeds"
+
 func (s *Service) setRouter() {
 	router := chi.NewRouter()
 
@@ -53,7 +55,7 @@ func (s *Service) setRouter() {
 			statsGroup.Get("/system", s.GetSystemStats)
 		})
 		private.Put("/user/sync", s.SyncUser)
-		private.Put("/user/speeds", s.SetUserSpeeds)
+		private.Put(userSpeedsPath, s.SetUserSpeeds)
 		private.Put("/users/sync", s.SyncUsers)
 		private.Put("/users/sync/chunked", s.SyncUsersChunked)
 

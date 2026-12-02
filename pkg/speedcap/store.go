@@ -408,6 +408,12 @@ func (s *Store) ArmLease() uint64 {
 	return s.leaseGen
 }
 
+func (s *Store) EndLease() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leaseArmed = false
+}
+
 func (s *Store) ExpireLease(ctx context.Context, lease uint64, push PushFunc) (bool, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

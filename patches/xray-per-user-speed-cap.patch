@@ -3289,10 +3289,10 @@ index 0000000..60f3963
 +}
 diff --git a/testing/speedcapnode/store.go b/testing/speedcapnode/store.go
 new file mode 100644
-index 0000000..3b5ffb2
+index 0000000..9034e13
 --- /dev/null
 +++ b/testing/speedcapnode/store.go
-@@ -0,0 +1,455 @@
+@@ -0,0 +1,461 @@
 +package speedcapnode
 +
 +import (
@@ -3701,6 +3701,12 @@ index 0000000..3b5ffb2
 +	s.leaseGen++
 +	s.leaseArmed = true
 +	return s.leaseGen
++}
++
++func (s *Store) EndLease() {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.leaseArmed = false
 +}
 +
 +func (s *Store) ExpireLease(ctx context.Context, lease uint64, push PushFunc) (bool, int, error) {
