@@ -1,5 +1,5 @@
 diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
-index 5441ff3..cec9960 100644
+index e6f8965..23f215e 100644
 --- a/app/dispatcher/default.go
 +++ b/app/dispatcher/default.go
 @@ -7,6 +7,7 @@ import (
@@ -3289,10 +3289,10 @@ index 0000000..60f3963
 +}
 diff --git a/testing/speedcapnode/store.go b/testing/speedcapnode/store.go
 new file mode 100644
-index 0000000..9461900
+index 0000000..3b5ffb2
 --- /dev/null
 +++ b/testing/speedcapnode/store.go
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,455 @@
 +package speedcapnode
 +
 +import (
@@ -3709,9 +3709,12 @@ index 0000000..9461900
 +	if !s.leaseArmed || lease != s.leaseGen {
 +		return false, 0, nil
 +	}
-+	s.leaseArmed = false
 +	cleared := len(s.records)
 +	_, err := s.applyLocked(ctx, Request{ReplaceAll: true, Snapshot: highWater(s.floor, s.records)}, push)
++	if errors.Is(err, ErrPersist) {
++		return false, 0, err
++	}
++	s.leaseArmed = false
 +	return true, cleared, err
 +}
 +

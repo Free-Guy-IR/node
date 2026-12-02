@@ -414,9 +414,12 @@ func (s *Store) ExpireLease(ctx context.Context, lease uint64, push PushFunc) (b
 	if !s.leaseArmed || lease != s.leaseGen {
 		return false, 0, nil
 	}
-	s.leaseArmed = false
 	cleared := len(s.records)
 	_, err := s.applyLocked(ctx, Request{ReplaceAll: true, Snapshot: highWater(s.floor, s.records)}, push)
+	if errors.Is(err, ErrPersist) {
+		return false, 0, err
+	}
+	s.leaseArmed = false
 	return true, cleared, err
 }
 

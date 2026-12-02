@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -88,11 +89,11 @@ func TestSpeedCapsWithoutABackendAreRetriedLater(t *testing.T) {
 }
 
 func TestSpeedCapsOnANonXrayPrimaryAreUnsupported(t *testing.T) {
-	c := speedController(t, &fakeSpeedBackend{}, common.BackendType_SING_BOX)
+	c := speedController(t, &fakeSpeedBackend{supported: true}, common.BackendType_WIREGUARD)
 	_, err := c.ApplyUserSpeeds(context.Background(), speedEntryRequest("12", 10_000_000, 1))
 	requireCode(t, err, codes.Unimplemented)
 	if c.BaseInfoResponse().GetSupportsSpeedCap() {
-		t.Fatal("a sing-box primary reports speed cap support")
+		t.Fatal("a wireguard primary reports speed cap support")
 	}
 }
 
@@ -205,8 +206,66 @@ func leaseController(t *testing.T, fake *fakeSpeedBackend, lease time.Duration) 
 
 func startFromPanel(t *testing.T, c *Controller) {
 	t.Helper()
+	c.NewRequest()
 	if err := c.ReplaceBackend(context.Background(), &common.Backend{Type: common.BackendType_XRAY}); err != nil {
 		t.Fatal(err)
+	}
+	c.NewRequest()
+}
+
+func keepPanelTalking(t *testing.T, c *Controller) {
+	t.Helper()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	c.NewRequest()
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				c.NewRequest()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
+}
+
+func waitForTheLeaseToClear(t *testing.T, c *Controller, fake *fakeSpeedBackend, within time.Duration) speedcap.State {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for len(c.speedCaps.State().Entries) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the lease did not clear the caps within %s: %+v", within, c.speedCaps.State())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return requireNodeAndCoreAgree(t, c, fake)
+}
+
+func blockTheStoreDirectory(t *testing.T, path string) func() {
+	t.Helper()
+	dir := filepath.Dir(path)
+	moved := dir + ".moved"
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(moved, dir); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -243,15 +302,15 @@ func seedLeaseCaps(t *testing.T, c *Controller) {
 	applySpeeds(t, c, speedEntryRequest("13", 20_000_000, 105))
 }
 
-func TestCapsFromAPanelThatSendsNoSnapshotAfterStartAreClearedAtTheLease(t *testing.T) {
+func TestCapsFromAPanelThatKeepsCallingWithoutASnapshotAreClearedAtTheLease(t *testing.T) {
 	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
 	c := leaseController(t, fake, 300*time.Millisecond)
 	seedLeaseCaps(t, c)
 
+	keepPanelTalking(t, c)
 	startFromPanel(t, c)
-	time.Sleep(700 * time.Millisecond)
 
-	state := requireNodeAndCoreAgree(t, c, fake)
+	state := waitForTheLeaseToClear(t, c, fake, 3*time.Second)
 	if len(state.Entries) != 0 || state.Floor != 105 {
 		t.Fatalf("after the lease the node holds %+v, want no entries and the floor at the high water 105", state)
 	}
@@ -276,6 +335,7 @@ func TestASnapshotInsideTheLeaseKeepsTheCaps(t *testing.T) {
 	c := leaseController(t, fake, 300*time.Millisecond)
 	seedLeaseCaps(t, c)
 
+	keepPanelTalking(t, c)
 	startFromPanel(t, c)
 	applySpeeds(t, c, speedSnapshot(110, &common.SpeedEntry{Email: "12", DownBps: 10_000_000, Revision: 100}))
 	time.Sleep(700 * time.Millisecond)
@@ -290,6 +350,7 @@ func TestACoreRestartTheNodeStartsNeitherArmsNorClearsTheLease(t *testing.T) {
 	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
 	c := leaseController(t, fake, 300*time.Millisecond)
 	seedLeaseCaps(t, c)
+	keepPanelTalking(t, c)
 
 	restartCore := func() {
 		c.speedCaps.MarkDirty()
@@ -309,6 +370,116 @@ func TestACoreRestartTheNodeStartsNeitherArmsNorClearsTheLease(t *testing.T) {
 	time.Sleep(700 * time.Millisecond)
 	if state := requireNodeAndCoreAgree(t, c, fake); len(state.Entries) != 1 {
 		t.Fatalf("a core restart after the panel's snapshot re-armed the lease: %+v", state)
+	}
+
+	startFromPanel(t, c)
+	restartCore()
+	if state := waitForTheLeaseToClear(t, c, fake, 3*time.Second); state.Floor != 110 {
+		t.Fatalf("after a core restart inside the lease the node holds %+v, want no entries and the floor at the high water 110", state)
+	}
+}
+
+func TestAPanelThatFallsSilentAfterAStartKeepsTheCapsPastTheLease(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, 300*time.Millisecond)
+	seedLeaseCaps(t, c)
+
+	startFromPanel(t, c)
+	time.Sleep(1200 * time.Millisecond)
+
+	state := requireNodeAndCoreAgree(t, c, fake)
+	if len(state.Entries) != 2 || state.Floor != 100 {
+		t.Fatalf("four leases after a Start the panel never followed with a request, the node holds %+v, want both caps kept at floor 100", state)
+	}
+}
+
+func TestASnapshotReadBeforeANewerDiffLandsAfterThePanelWasSilentPastTheLease(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, 300*time.Millisecond)
+	seedLeaseCaps(t, c)
+
+	startFromPanel(t, c)
+	time.Sleep(1200 * time.Millisecond)
+	keepPanelTalking(t, c)
+
+	response := applySpeeds(t, c, speedSnapshot(104, &common.SpeedEntry{Email: "12", DownBps: 10_000_000, Revision: 100}))
+	if len(response.GetStale()) != 0 || response.GetHighWater() != 105 {
+		t.Fatalf("the snapshot the panel read before its diff 105 answered %v, want it applied with high water 105", response)
+	}
+	time.Sleep(700 * time.Millisecond)
+	state := requireNodeAndCoreAgree(t, c, fake)
+	want := []speedcap.Entry{{Email: "12", Down: 10_000_000, Revision: 104}, {Email: "13", Down: 20_000_000, Revision: 105}}
+	if !reflect.DeepEqual(state.Entries, want) || state.Floor != 104 {
+		t.Fatalf("after the panel came back with its snapshot the node holds %+v, want %+v at floor 104", state, want)
+	}
+}
+
+func TestAPanelBackFromASilenceHasAWholeLeaseToSendItsSnapshot(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, 300*time.Millisecond)
+	seedLeaseCaps(t, c)
+
+	startFromPanel(t, c)
+	time.Sleep(1150 * time.Millisecond)
+	back := time.Now()
+	keepPanelTalking(t, c)
+	time.Sleep(250 * time.Millisecond)
+	if state := requireNodeAndCoreAgree(t, c, fake); len(state.Entries) != 2 {
+		t.Fatalf("the lease cleared the caps %s after the panel came back from a silence: %+v", time.Since(back).Round(time.Millisecond), state)
+	}
+
+	state := waitForTheLeaseToClear(t, c, fake, 3*time.Second)
+	if took := time.Since(back); took < 300*time.Millisecond || state.Floor != 105 {
+		t.Fatalf("a panel back from a silence that sent no snapshot lost its caps %s after it came back, with %+v; want them kept a whole lease of 300ms, then cleared to the floor 105", took.Round(time.Millisecond), state)
+	}
+}
+
+func TestACheckOfAnOlderLeaseNeverReplacesTheTimerOfANewerStartOrOfAClosedNode(t *testing.T) {
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, time.Hour)
+	startFromPanel(t, c)
+	older := c.armedLease
+	startFromPanel(t, c)
+	c.mu.RLock()
+	newer := c.leaseTimer
+	c.mu.RUnlock()
+
+	c.renewSpeedCapLease(older, true)
+	c.mu.RLock()
+	kept := c.leaseTimer
+	c.mu.RUnlock()
+	if kept != newer {
+		t.Fatal("a check of the lease of an older Start replaced the timer of the newer one")
+	}
+
+	c.stopSpeedCapLease()
+	c.renewSpeedCapLease(c.armedLease, true)
+	c.mu.RLock()
+	left := c.leaseTimer
+	c.mu.RUnlock()
+	if left != nil {
+		left.Stop()
+		t.Fatal("a check of the lease armed a new timer after the node stopped the lease")
+	}
+}
+
+func TestALeaseEndThatCannotSaveKeepsTheCapsAndTriesAgain(t *testing.T) {
+
+	fake := &fakeSpeedBackend{core: speedcap.NewMemoryStore()}
+	c := leaseController(t, fake, 300*time.Millisecond)
+	seedLeaseCaps(t, c)
+	unblock := blockTheStoreDirectory(t, c.speedCaps.Path())
+
+	keepPanelTalking(t, c)
+	startFromPanel(t, c)
+	time.Sleep(1000 * time.Millisecond)
+	if state := requireNodeAndCoreAgree(t, c, fake); len(state.Entries) != 2 {
+		t.Fatalf("a lease end that could not save the cleared set left %+v, want both caps kept on the node and the core", state)
+	}
+
+	unblock()
+	if state := waitForTheLeaseToClear(t, c, fake, 3*time.Second); state.Floor != 105 {
+		t.Fatalf("the lease end after the save works again left %+v, want no entries and the floor at the high water 105", state)
 	}
 }
 

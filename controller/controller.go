@@ -59,6 +59,7 @@ type Controller struct {
 	speedCaps      *speedcap.Store
 	speedCapLease  time.Duration
 	leaseTimer     *time.Timer
+	armedLease     uint64
 
 	ownRxTotal   int64
 	ownTxTotal   int64

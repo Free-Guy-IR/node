@@ -100,7 +100,17 @@ func (c *Controller) armSpeedCapLease() {
 	if c.leaseTimer != nil {
 		c.leaseTimer.Stop()
 	}
-	c.leaseTimer = time.AfterFunc(c.speedCapLease, func() { c.expireSpeedCapLease(lease) })
+	c.armedLease = lease
+	c.leaseTimer = time.AfterFunc(c.speedCapLease, func() { c.checkSpeedCapLease(lease, false) })
+}
+
+func (c *Controller) renewSpeedCapLease(lease uint64, quiet bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.leaseTimer == nil || c.armedLease != lease {
+		return
+	}
+	c.leaseTimer = time.AfterFunc(c.speedCapLease, func() { c.checkSpeedCapLease(lease, quiet) })
 }
 
 func (c *Controller) stopSpeedCapLease() {
@@ -110,6 +120,15 @@ func (c *Controller) stopSpeedCapLease() {
 		c.leaseTimer.Stop()
 		c.leaseTimer = nil
 	}
+}
+
+func (c *Controller) checkSpeedCapLease(lease uint64, quietBefore bool) {
+	quiet := time.Since(c.LastRequest()) >= c.speedCapLease/2
+	if quiet || quietBefore {
+		c.renewSpeedCapLease(lease, quiet)
+		return
+	}
+	c.expireSpeedCapLease(lease)
 }
 
 func (c *Controller) expireSpeedCapLease(lease uint64) {
@@ -127,12 +146,14 @@ func (c *Controller) expireSpeedCapLease(lease uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), speedCapLeaseExpireTimeout)
 	defer cancel()
 	expired, cleared, err := c.speedCaps.ExpireLease(ctx, lease, push)
-	if !expired {
-		return
+	switch {
+	case errors.Is(err, speedcap.ErrPersist):
+		log.Printf("speed caps: the panel kept calling through a lease of %s after its Start without sending a snapshot, but the node could not save the cleared set, so it keeps its stored caps and checks the lease again in %s: %v", c.speedCapLease, c.speedCapLease, err)
+		c.renewSpeedCapLease(lease, false)
+	case !expired:
+	case err != nil:
+		log.Printf("speed caps: the panel kept calling through a lease of %s after its Start without sending a snapshot; cleared %d stored caps and tombstones, the core takes the empty set on its next push or start: %v", c.speedCapLease, cleared, err)
+	default:
+		log.Printf("speed caps: the panel kept calling through a lease of %s after its Start without sending a snapshot; cleared %d stored caps and tombstones and the core holds none", c.speedCapLease, cleared)
 	}
-	if err != nil {
-		log.Printf("speed caps: no snapshot arrived within %s of the panel Start; cleared %d stored caps and tombstones, the core takes the empty set on its next push or start: %v", c.speedCapLease, cleared, err)
-		return
-	}
-	log.Printf("speed caps: no snapshot arrived within %s of the panel Start; cleared %d stored caps and tombstones and the core holds none", c.speedCapLease, cleared)
 }
