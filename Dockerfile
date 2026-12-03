@@ -145,6 +145,13 @@ RUN git init -q . \
  && grep -qF "link.Writer = speedcap.NewWriter(ctx, user.Email, sessionInbound.Tag, speedcap.Downlink, link.Writer)" app/dispatcher/default.go \
  && grep -qF "var splice = inbound.CanSpliceCopy == 1 && !speedcap.CappedUser(inbound.User, inbound.Tag)" proxy/proxy.go \
  && grep -qF "w, capped, err := spliceUntilCapped(tc, readerConn, inbound)" proxy/proxy.go \
+ && grep -qF "downlinkReader.CountDelivered(ctx, c)" app/dispatcher/default.go \
+ && ! grep -qF "Writer:  outboundLink.Writer," app/dispatcher/default.go \
+ && grep -qF "CountWritten: true," app/dispatcher/default.go \
+ && grep -qF "CountWritten bool" app/dispatcher/stats.go \
+ && grep -qF "func (r *Reader) CountDelivered(ctx context.Context, counter DeliveryCounter) {" transport/pipe/delivery.go \
+ && test "$(grep -c 'r.delivery.settle()' transport/pipe/reader.go)" = "2" \
+ && grep -qF "r.delivery.finish(false)" transport/pipe/reader.go \
  && git apply --verbose /patches/xray-pinned-ca-servername.patch \
  && grep -qF 'return errors.New("Pinning CA needs a valid ServerName")' transport/internet/tls/config.go \
  && grep -qF "config := tlsConfig.GetTLSConfig(tls.WithDestination(dest))" transport/internet/grpc/dial.go \
