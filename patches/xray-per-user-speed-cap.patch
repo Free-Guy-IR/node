@@ -1,5 +1,5 @@
 diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
-index e6f8965..a8abd7a 100644
+index e6f8965..781d886 100644
 --- a/app/dispatcher/default.go
 +++ b/app/dispatcher/default.go
 @@ -7,6 +7,7 @@ import (
@@ -27,7 +27,7 @@ index e6f8965..a8abd7a 100644
 -					Counter: c,
 -					Writer:  outboundLink.Writer,
 -				}
-+				downlinkReader.CountDelivered(ctx, c)
++				downlinkReader.CountDelivered(c)
  			}
  		}
  
@@ -56,10 +56,10 @@ index e6f8965..a8abd7a 100644
  		}
 diff --git a/app/dispatcher/delivered_test.go b/app/dispatcher/delivered_test.go
 new file mode 100644
-index 0000000..f375872
+index 0000000..173beb9
 --- /dev/null
 +++ b/app/dispatcher/delivered_test.go
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,137 @@
 +package dispatcher
 +
 +import (
@@ -157,6 +157,12 @@ index 0000000..f375872
 +	inbound.Reader.(*pipe.Reader).Interrupt()
 +	if got := counted(t, manager, "downlink"); got != 3000 {
 +		t.Fatalf("the downlink counter holds %d after the inbound gave up, want 3000", got)
++	}
++	if _, err := inbound.Reader.ReadMultiBuffer(); err == nil {
++		t.Fatal("a read after the interrupt returned no error")
++	}
++	if got := counted(t, manager, "downlink"); got != 3500 {
++		t.Fatalf("the downlink counter holds %d after the inbound came back from delivering 500 more, want 3500", got)
 +	}
 +
 +	if err := inbound.Writer.WriteMultiBuffer(bytesOf(700)); err != nil && !errors.Is(err, context.Canceled) {
@@ -2591,6 +2597,20 @@ index 0000000..47bdfc5
 +		t.Fatalf("an equal tombstone with other tags was not a no-op: %+v", result)
 +	}
 +}
+diff --git a/proxy/http/server.go b/proxy/http/server.go
+index 0deecad..fa8327d 100644
+--- a/proxy/http/server.go
++++ b/proxy/http/server.go
+@@ -299,6 +299,9 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
+ 		if err := response.Write(writer); err != nil {
+ 			return errors.New("failed to write response").Base(err).AtWarning()
+ 		}
++		if delivered, ok := link.Reader.(interface{ SettleDelivered() }); ok {
++			delivered.SettleDelivered()
++		}
+ 		return nil
+ 	}
+ 
 diff --git a/proxy/proxy.go b/proxy/proxy.go
 index dbd81d6..bbc7ae1 100644
 --- a/proxy/proxy.go
@@ -2657,27 +2677,36 @@ index dbd81d6..bbc7ae1 100644
  	if err := buf.Copy(reader, writer, buf.UpdateActivity(timer), buf.AddToStatCounter(readCounter)); err != nil {
 diff --git a/testing/scenarios/speedcap_delivered_test.go b/testing/scenarios/speedcap_delivered_test.go
 new file mode 100644
-index 0000000..a625589
+index 0000000..a16f7fd
 --- /dev/null
 +++ b/testing/scenarios/speedcap_delivered_test.go
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,528 @@
++//go:build linux || darwin
++
 +package scenarios
 +
 +import (
++	"bufio"
 +	"context"
 +	"crypto/sha256"
++	"encoding/base64"
 +	"encoding/binary"
 +	"encoding/hex"
 +	"errors"
 +	"fmt"
++	"io"
 +	"math/rand"
 +	gonet "net"
++	"net/http"
++	"strings"
 +	"sync"
 +	"sync/atomic"
++	"syscall"
 +	"testing"
 +	"time"
 +
 +	"github.com/xtls/xray-core/app/commander"
++	"github.com/xtls/xray-core/app/policy"
 +	"github.com/xtls/xray-core/app/proxyman/command"
 +	"github.com/xtls/xray-core/app/router"
 +	"github.com/xtls/xray-core/app/stats"
@@ -2687,6 +2716,7 @@ index 0000000..a625589
 +	"github.com/xtls/xray-core/common/serial"
 +	"github.com/xtls/xray-core/common/uuid"
 +	core "github.com/xtls/xray-core/core"
++	httpproxy "github.com/xtls/xray-core/proxy/http"
 +	"github.com/xtls/xray-core/proxy/trojan"
 +	"github.com/xtls/xray-core/proxy/vless"
 +	vlessinbound "github.com/xtls/xray-core/proxy/vless/inbound"
@@ -2707,30 +2737,63 @@ index 0000000..a625589
 +	stats      statscmd.StatsServiceClient
 +}
 +
++func deliveredApps(level *policy.Policy) []*serial.TypedMessage {
++	return []*serial.TypedMessage{
++		serial.ToTypedMessage(&commander.Config{
++			Tag:     "api",
++			Service: []*serial.TypedMessage{serial.ToTypedMessage(&command.Config{}), serial.ToTypedMessage(&statscmd.Config{})},
++		}),
++		serial.ToTypedMessage(&stats.Config{}),
++		serial.ToTypedMessage(&router.Config{Rule: []*router.RoutingRule{{
++			InboundTag: []string{"api"},
++			TargetTag:  &router.RoutingRule_Tag{Tag: "api"},
++		}}}),
++		serial.ToTypedMessage(&policy.Config{Level: map[uint32]*policy.Policy{0: level}}),
++	}
++}
++
++func immediatePolicy() *policy.Policy {
++	return &policy.Policy{
++		Timeout: &policy.Policy_Timeout{UplinkOnly: &policy.Second{Value: 0}, DownlinkOnly: &policy.Second{Value: 0}},
++		Stats:   &policy.Policy_Stats{UserUplink: true, UserDownlink: true},
++	}
++}
++
++func lingeringPolicy() *policy.Policy {
++	return &policy.Policy{
++		Timeout: &policy.Policy_Timeout{UplinkOnly: &policy.Second{Value: 2}, DownlinkOnly: &policy.Second{Value: 2}},
++		Stats:   &policy.Policy_Stats{UserUplink: true, UserDownlink: true},
++	}
++}
++
++func dialStats(t *testing.T, apiPort net.Port) statscmd.StatsServiceClient {
++	t.Helper()
++	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", apiPort), grpc.WithTransportCredentials(insecure.NewCredentials()))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { conn.Close() })
++	return statscmd.NewStatsServiceClient(conn)
++}
++
 +func startDeliveredLab(t *testing.T) *deliveredLab {
++	t.Helper()
++	return startDeliveredLabFor(t, startStreamServer(t, nil), immediatePolicy())
++}
++
++func startDeliveredLabFor(t *testing.T, target streamTarget, level *policy.Policy) *deliveredLab {
 +	t.Helper()
 +	secret := uuid.New()
 +	lab := &deliveredLab{
 +		apiPort:    tcp.PickPort(),
-+		target:     startStreamServer(t, nil),
++		target:     target,
 +		vlessPort:  tcp.PickPort(),
 +		trojanPort: tcp.PickPort(),
 +		vlessID:    uuid.New(),
 +		trojanKey:  "delivered-" + secret.String(),
 +	}
 +	server := &core.Config{
-+		App: []*serial.TypedMessage{
-+			serial.ToTypedMessage(&commander.Config{
-+				Tag:     "api",
-+				Service: []*serial.TypedMessage{serial.ToTypedMessage(&command.Config{}), serial.ToTypedMessage(&statscmd.Config{})},
-+			}),
-+			serial.ToTypedMessage(&stats.Config{}),
-+			serial.ToTypedMessage(&router.Config{Rule: []*router.RoutingRule{{
-+				InboundTag: []string{"api"},
-+				TargetTag:  &router.RoutingRule_Tag{Tag: "api"},
-+			}}}),
-+			speedCapPolicy(),
-+		},
++		App: deliveredApps(level),
 +		Inbound: []*core.InboundHandlerConfig{
 +			apiInbound("api", lab.apiPort),
 +			{
@@ -2753,32 +2816,25 @@ index 0000000..a625589
 +	}
 +	startCapturedXray(t, server)
 +	waitListening(t, lab.apiPort, lab.vlessPort, lab.trojanPort)
-+	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", lab.apiPort), grpc.WithTransportCredentials(insecure.NewCredentials()))
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	t.Cleanup(func() { conn.Close() })
-+	lab.stats = statscmd.NewStatsServiceClient(conn)
++	lab.stats = dialStats(t, lab.apiPort)
 +	return lab
 +}
 +
-+func (lab *deliveredLab) downlink(t *testing.T, reset bool) int64 {
-+	t.Helper()
++func userDownlink(stats statscmd.StatsServiceClient, user string, reset bool) int64 {
 +	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 +	defer cancel()
-+	response, err := lab.stats.GetStats(ctx, &statscmd.GetStatsRequest{Name: "user>>>" + deliveredUser + ">>>traffic>>>downlink", Reset_: reset})
++	response, err := stats.GetStats(ctx, &statscmd.GetStatsRequest{Name: "user>>>" + user + ">>>traffic>>>downlink", Reset_: reset})
 +	if err != nil {
 +		return 0
 +	}
 +	return response.GetStat().GetValue()
 +}
 +
-+func (lab *deliveredLab) settledDownlink(t *testing.T) int64 {
-+	t.Helper()
-+	last, stableSince := lab.downlink(t, false), time.Now()
++func settledUserDownlink(stats statscmd.StatsServiceClient, user string) int64 {
++	last, stableSince := userDownlink(stats, user, false), time.Now()
 +	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 +		time.Sleep(50 * time.Millisecond)
-+		if value := lab.downlink(t, false); value != last {
++		if value := userDownlink(stats, user, false); value != last {
 +			last, stableSince = value, time.Now()
 +			continue
 +		}
@@ -2786,7 +2842,35 @@ index 0000000..a625589
 +			break
 +		}
 +	}
-+	return lab.downlink(t, true)
++	return userDownlink(stats, user, true)
++}
++
++func (lab *deliveredLab) downlink(t *testing.T, reset bool) int64 {
++	t.Helper()
++	return userDownlink(lab.stats, deliveredUser, reset)
++}
++
++func (lab *deliveredLab) settledDownlink(t *testing.T) int64 {
++	t.Helper()
++	return settledUserDownlink(lab.stats, deliveredUser)
++}
++
++func drainNow(conn *gonet.TCPConn, buffer []byte) int64 {
++	raw, err := conn.SyscallConn()
++	if err != nil {
++		return 0
++	}
++	var drained int64
++	raw.Read(func(fd uintptr) bool {
++		for {
++			n, err := syscall.Read(int(fd), buffer)
++			if n <= 0 || err != nil {
++				return true
++			}
++			drained += int64(n)
++		}
++	})
++	return drained
 +}
 +
 +type deliveredProtocol struct {
@@ -2849,7 +2933,7 @@ index 0000000..a625589
 +		if err != nil {
 +			var timeout gonet.Error
 +			if errors.As(err, &timeout) && timeout.Timeout() {
-+				return received - p.header, nil
++				return received + drainNow(tcpConn, buffer) - p.header, nil
 +			}
 +			return received - p.header, err
 +		}
@@ -2957,6 +3041,172 @@ index 0000000..a625589
 +	limit := int64(64<<10) * max(2, aborted.Load()/8)
 +	if diff > limit || diff < -limit {
 +		t.Fatalf("cap changes racing aborted downloads left the count %d bytes away from what the clients were sent (%d counted, %d sent, limit %d)", diff, counted, received.Load(), limit)
++	}
++}
++
++func startFiniteTarget(t *testing.T, size int) streamTarget {
++	t.Helper()
++	ip := targetHostAddress(t)
++	listener, err := gonet.Listen("tcp4", gonet.JoinHostPort(ip.String(), "0"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { listener.Close() })
++	payload := make([]byte, size)
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				defer conn.Close()
++				conn.Write(payload)
++			}()
++		}
++	}()
++	return streamTarget{ip: ip, port: net.Port(listener.Addr().(*gonet.TCPAddr).Port)}
++}
++
++func resetAfterTheLastByte(lab *deliveredLab, p deliveredProtocol, size int64, buffer []byte) (int64, error) {
++	conn, err := (&gonet.Dialer{Timeout: 5 * time.Second}).Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", p.port(lab)))
++	if err != nil {
++		return 0, err
++	}
++	tcpConn := conn.(*gonet.TCPConn)
++	defer func() {
++		tcpConn.SetLinger(0)
++		tcpConn.Close()
++	}()
++	if _, err := tcpConn.Write(p.request(lab)); err != nil {
++		return 0, err
++	}
++	tcpConn.SetReadDeadline(time.Now().Add(20 * time.Second))
++	var received int64
++	for received < size+p.header {
++		n, err := tcpConn.Read(buffer[:min(int64(len(buffer)), size+p.header-received)])
++		received += int64(n)
++		if err != nil {
++			return received - p.header, err
++		}
++	}
++	return received - p.header, nil
++}
++
++func TestUserDownlinkCountsADownloadResetRightAfterItsLastByte(t *testing.T) {
++	const size = 300_000
++	lab := startDeliveredLabFor(t, startFiniteTarget(t, size), lingeringPolicy())
++	lab.settledDownlink(t)
++	const workers, downloads = 6, 100
++	for _, p := range deliveredProtocols {
++		var received, failed atomic.Int64
++		var wg sync.WaitGroup
++		for range workers {
++			wg.Add(1)
++			go func() {
++				defer wg.Done()
++				buffer := make([]byte, 64<<10)
++				for range downloads {
++					got, err := resetAfterTheLastByte(lab, p, size, buffer)
++					received.Add(got)
++					if err != nil {
++						failed.Add(1)
++					}
++				}
++			}()
++		}
++		wg.Wait()
++		counted := lab.settledDownlink(t)
++		t.Logf("%s: %d downloads of %d bytes reset right after their last byte, the clients got %d bytes, the user was counted %d, difference %d", p.name, workers*downloads, size, received.Load(), counted, counted-received.Load())
++		if failed.Load() != 0 {
++			t.Errorf("%s: %d downloads did not get all %d bytes", p.name, failed.Load(), size)
++		}
++		if counted != received.Load() {
++			t.Errorf("%s: the user was counted %d bytes for %d bytes the clients got", p.name, counted, received.Load())
++		}
++	}
++}
++
++func startLingeringHTTPOrigin(t *testing.T, body int, linger time.Duration) (streamTarget, int64) {
++	t.Helper()
++	ip := targetHostAddress(t)
++	listener, err := gonet.Listen("tcp4", gonet.JoinHostPort(ip.String(), "0"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { listener.Close() })
++	response := []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\nContent-Type: application/octet-stream\r\n\r\n", body) + strings.Repeat("r", body))
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				defer conn.Close()
++				reader := bufio.NewReader(conn)
++				for {
++					line, err := reader.ReadString('\n')
++					if err != nil {
++						return
++					}
++					if line == "\r\n" {
++						break
++					}
++				}
++				conn.Write(response)
++				time.Sleep(linger)
++			}()
++		}
++	}()
++	return streamTarget{ip: ip, port: net.Port(listener.Addr().(*gonet.TCPAddr).Port)}, int64(len(response))
++}
++
++func TestUserDownlinkCountsEveryPlainHTTPResponseItDelivered(t *testing.T) {
++	const body = 20_000
++	origin, responseSize := startLingeringHTTPOrigin(t, body, 300*time.Millisecond)
++	apiPort, httpPort := tcp.PickPort(), tcp.PickPort()
++	server := &core.Config{
++		App: deliveredApps(lingeringPolicy()),
++		Inbound: []*core.InboundHandlerConfig{
++			apiInbound("api", apiPort),
++			{
++				Tag:              "http",
++				ReceiverSettings: listenOn(httpPort, nil),
++				ProxySettings:    serial.ToTypedMessage(&httpproxy.ServerConfig{Accounts: map[string]string{deliveredUser: "delivered-http"}}),
++			},
++		},
++		Outbound: []*core.OutboundHandlerConfig{allowingFreedom(origin)},
++	}
++	startCapturedXray(t, server)
++	waitListening(t, apiPort, httpPort)
++	stats := dialStats(t, apiPort)
++	settledUserDownlink(stats, deliveredUser)
++	auth := base64.StdEncoding.EncodeToString([]byte(deliveredUser + ":delivered-http"))
++
++	const requests = 8
++	var counted int64
++	for i := range requests {
++		conn, err := (&gonet.Dialer{Timeout: 5 * time.Second}).Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", httpPort))
++		if err != nil {
++			t.Fatal(err)
++		}
++		conn.SetDeadline(time.Now().Add(10 * time.Second))
++		fmt.Fprintf(conn, "GET http://%s:%d/file HTTP/1.1\r\nHost: %s:%d\r\nProxy-Authorization: Basic %s\r\n\r\n", origin.ip, origin.port, origin.ip, origin.port, auth)
++		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
++		if err != nil {
++			t.Fatalf("request %d: %v", i, err)
++		}
++		got, err := io.Copy(io.Discard, response.Body)
++		if err != nil || got != body {
++			t.Fatalf("request %d: the client got %d body bytes, %v", i, got, err)
++		}
++		conn.Close()
++		counted += settledUserDownlink(stats, deliveredUser)
++	}
++	t.Logf("%d plain HTTP responses of %d bytes from an origin that keeps its connection 300 ms after each: the user was counted %d of %d", requests, responseSize, counted, responseSize*requests)
++	if counted != responseSize*requests {
++		t.Fatalf("the user was counted %d bytes for %d plain HTTP responses of %d bytes", counted, requests, responseSize)
 +	}
 +}
 diff --git a/testing/scenarios/speedcap_test.go b/testing/scenarios/speedcap_test.go
@@ -4252,15 +4502,14 @@ index 0000000..9034e13
 +}
 diff --git a/transport/pipe/delivery.go b/transport/pipe/delivery.go
 new file mode 100644
-index 0000000..f16b3e1
+index 0000000..4159d5e
 --- /dev/null
 +++ b/transport/pipe/delivery.go
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,42 @@
 +package pipe
 +
 +import (
-+	"context"
-+	"sync"
++	"sync/atomic"
 +
 +	"github.com/xtls/xray-core/common/buf"
 +)
@@ -4270,111 +4519,44 @@ index 0000000..f16b3e1
 +}
 +
 +type delivery struct {
-+	sync.Mutex
 +	counter DeliveryCounter
-+	pending int64
-+	done    bool
-+	stop    func() bool
++	pending atomic.Int64
 +}
 +
-+func (r *Reader) CountDelivered(ctx context.Context, counter DeliveryCounter) {
-+	d := &delivery{counter: counter}
-+	r.delivery = d
-+	stop := context.AfterFunc(ctx, func() {
-+		d.resolve(r.pipe.drained())
-+	})
-+	d.Lock()
-+	d.stop = stop
-+	d.Unlock()
++func (r *Reader) CountDelivered(counter DeliveryCounter) {
++	r.delivery = &delivery{counter: counter}
 +}
 +
-+func (r *Reader) observe(mb buf.MultiBuffer, err error) {
-+	if r.delivery == nil {
-+		return
-+	}
-+	if err == nil {
-+		r.delivery.hold(mb)
-+		return
-+	}
-+	if r.pipe.ended() {
-+		r.delivery.finish(true)
-+	}
++func (r *Reader) SettleDelivered() {
++	r.delivery.settle()
 +}
 +
 +func (d *delivery) settle() {
 +	if d == nil {
 +		return
 +	}
-+	d.Lock()
-+	n := d.pending
-+	d.pending = 0
-+	d.Unlock()
-+	if n > 0 {
++	if n := d.pending.Swap(0); n > 0 {
 +		d.counter.Add(n)
 +	}
 +}
 +
 +func (d *delivery) hold(mb buf.MultiBuffer) {
-+	if mb.IsEmpty() {
-+		return
-+	}
-+	d.Lock()
-+	defer d.Unlock()
-+	if !d.done {
-+		d.pending += int64(mb.Len())
-+	}
-+}
-+
-+func (d *delivery) resolve(count bool) {
-+	d.Lock()
-+	n := d.pending
-+	d.pending = 0
-+	d.Unlock()
-+	if count && n > 0 {
-+		d.counter.Add(n)
-+	}
-+}
-+
-+func (d *delivery) finish(count bool) {
 +	if d == nil {
 +		return
 +	}
-+	d.Lock()
-+	n := d.pending
-+	d.pending = 0
-+	stop := d.stop
-+	d.stop = nil
-+	d.done = true
-+	d.Unlock()
-+	if stop != nil {
-+		stop()
++	if n := int64(mb.Len()); n > 0 {
++		d.pending.Add(n)
 +	}
-+	if count && n > 0 {
-+		d.counter.Add(n)
-+	}
-+}
-+
-+func (p *pipe) drained() bool {
-+	p.Lock()
-+	defer p.Unlock()
-+	return p.state == closed && p.data.IsEmpty()
-+}
-+
-+func (p *pipe) ended() bool {
-+	p.Lock()
-+	defer p.Unlock()
-+	return p.state == errord || (p.state == closed && p.data.IsEmpty())
 +}
 diff --git a/transport/pipe/delivery_test.go b/transport/pipe/delivery_test.go
 new file mode 100644
-index 0000000..9acaf21
+index 0000000..6fa5301
 --- /dev/null
 +++ b/transport/pipe/delivery_test.go
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,242 @@
 +package pipe_test
 +
 +import (
-+	"context"
 +	"io"
 +	"math/rand"
 +	"sync"
@@ -4426,10 +4608,15 @@ index 0000000..9acaf21
 +	}
 +}
 +
-+func TestABatchIsCountedOnlyWhenTheReaderComesBackForMore(t *testing.T) {
++func countedPipe() (*Reader, *Writer, *deliveredCounter) {
 +	reader, writer := New(WithSizeLimit(1 << 20))
 +	counter := &deliveredCounter{}
-+	reader.CountDelivered(context.Background(), counter)
++	reader.CountDelivered(counter)
++	return reader, writer, counter
++}
++
++func TestABatchIsCountedOnlyWhenTheReaderComesBackForMore(t *testing.T) {
++	reader, writer, counter := countedPipe()
 +
 +	mustWrite(t, writer, 1000)
 +	requireCounted(t, counter, 0)
@@ -4445,15 +4632,23 @@ index 0000000..9acaf21
 +	requireCounted(t, counter, 1300)
 +}
 +
-+func TestTheBatchHeldWhenTheReaderIsInterruptedIsNeverCounted(t *testing.T) {
-+	reader, writer := New(WithSizeLimit(1 << 20))
-+	counter := &deliveredCounter{}
-+	reader.CountDelivered(context.Background(), counter)
++func TestABatchTheReaderNeverComesBackAfterIsNeverCounted(t *testing.T) {
++	reader, writer, counter := countedPipe()
 +
 +	mustWrite(t, writer, 700)
 +	mustRead(t, reader, 700)
 +	mustWrite(t, writer, 900)
 +	mustRead(t, reader, 900)
++	reader.Interrupt()
++	time.Sleep(20 * time.Millisecond)
++	requireCounted(t, counter, 700)
++}
++
++func TestAReaderThatComesBackAfterAnInterruptCountsTheBatchItDelivered(t *testing.T) {
++	reader, writer, counter := countedPipe()
++
++	mustWrite(t, writer, 700)
++	mustRead(t, reader, 700)
 +	reader.Interrupt()
 +	if _, err := reader.ReadMultiBuffer(); err == nil {
 +		t.Fatal("a read after the interrupt returned no error")
@@ -4462,60 +4657,36 @@ index 0000000..9acaf21
 +}
 +
 +func TestBytesLeftInThePipeAreNeverCounted(t *testing.T) {
-+	reader, writer := New(WithSizeLimit(1 << 20))
-+	counter := &deliveredCounter{}
-+	ctx, cancel := context.WithCancel(context.Background())
-+	reader.CountDelivered(ctx, counter)
++	reader, writer, counter := countedPipe()
 +
 +	mustWrite(t, writer, 400)
 +	mustRead(t, reader, 400)
 +	mustWrite(t, writer, 5000)
 +	reader.Interrupt()
-+	cancel()
-+	time.Sleep(50 * time.Millisecond)
-+	requireCounted(t, counter, 0)
-+}
-+
-+func TestTheLastBatchOfAFinishedStreamIsCountedWhenItsConnectionEnds(t *testing.T) {
-+	reader, writer := New(WithSizeLimit(1 << 20))
-+	counter := &deliveredCounter{}
-+	ctx, cancel := context.WithCancel(context.Background())
-+	reader.CountDelivered(ctx, counter)
-+
-+	mustWrite(t, writer, 250)
-+	writer.Close()
-+	mustRead(t, reader, 250)
-+	requireCounted(t, counter, 0)
-+	cancel()
-+	deadline := time.Now().Add(2 * time.Second)
-+	for counter.value.Load() != 250 && time.Now().Before(deadline) {
-+		time.Sleep(5 * time.Millisecond)
++	if _, err := reader.ReadMultiBuffer(); err == nil {
++		t.Fatal("a read after the interrupt returned no error")
 +	}
-+	requireCounted(t, counter, 250)
++	requireCounted(t, counter, 400)
 +}
 +
-+func TestTheBatchHeldWhenTheConnectionEndsMidStreamIsNeverCounted(t *testing.T) {
-+	reader, writer := New(WithSizeLimit(1 << 20))
-+	counter := &deliveredCounter{}
-+	ctx, cancel := context.WithCancel(context.Background())
-+	reader.CountDelivered(ctx, counter)
++func TestSettleCountsTheBatchAReaderThatStopsReadingDelivered(t *testing.T) {
++	reader, writer, counter := countedPipe()
 +
 +	mustWrite(t, writer, 250)
 +	mustRead(t, reader, 250)
-+	cancel()
-+	time.Sleep(50 * time.Millisecond)
 +	requireCounted(t, counter, 0)
++	reader.SettleDelivered()
++	requireCounted(t, counter, 250)
++	reader.SettleDelivered()
 +	mustWrite(t, writer, 10)
 +	mustRead(t, reader, 10)
-+	mustWrite(t, writer, 20)
-+	mustRead(t, reader, 20)
-+	requireCounted(t, counter, 10)
++	mustWrite(t, writer, 1)
++	mustRead(t, reader, 1)
++	requireCounted(t, counter, 260)
 +}
 +
 +func TestATimedOutReadKeepsCounting(t *testing.T) {
-+	reader, writer := New(WithSizeLimit(1 << 20))
-+	counter := &deliveredCounter{}
-+	reader.CountDelivered(context.Background(), counter)
++	reader, writer, counter := countedPipe()
 +
 +	mustWrite(t, writer, 128)
 +	if mb, err := reader.ReadMultiBufferTimeout(time.Second); err != nil || mb.Len() != 128 {
@@ -4533,9 +4704,7 @@ index 0000000..9acaf21
 +}
 +
 +func TestAnInjectedErrorDoesNotEndCounting(t *testing.T) {
-+	reader, writer := New(WithSizeLimit(1 << 20))
-+	counter := &deliveredCounter{}
-+	reader.CountDelivered(context.Background(), counter)
++	reader, writer, counter := countedPipe()
 +
 +	mustWrite(t, writer, 100)
 +	mustRead(t, reader, 100)
@@ -4556,22 +4725,22 @@ index 0000000..9acaf21
 +	reader, writer := New(WithSizeLimit(1 << 20))
 +	mustWrite(t, writer, 10)
 +	mustRead(t, reader, 10)
++	reader.SettleDelivered()
 +	reader.Interrupt()
 +	if _, err := reader.ReadMultiBuffer(); err == nil {
 +		t.Fatal("a read after the interrupt returned no error")
 +	}
 +}
 +
-+func TestConcurrentInterruptsAndConnectionEndsCountOnlyBatchesTheReaderCameBackAfter(t *testing.T) {
++func TestConcurrentInterruptsAndClosesCountEveryBatchTheReaderCameBackAfter(t *testing.T) {
 +	for round := range 300 {
 +		reader, writer := New(WithSizeLimit(64 << 10))
 +		counter := &deliveredCounter{}
-+		ctx, cancel := context.WithCancel(context.Background())
-+		reader.CountDelivered(ctx, counter)
++		reader.CountDelivered(counter)
 +		rng := rand.New(rand.NewSource(int64(round)))
 +		sizes := rand.New(rand.NewSource(int64(round) + 1_000_000))
 +		stopAfter := time.Duration(rng.Intn(3000)) * time.Microsecond
-+		closeWriter := round%3 == 0
++		giveUp := round%3 == 2
 +
 +		var wg sync.WaitGroup
 +		wg.Add(3)
@@ -4583,7 +4752,8 @@ index 0000000..9acaf21
 +				}
 +			}
 +		}()
-+		var settled, last int64
++		var delivered, held int64
++		stop := make(chan struct{})
 +		go func() {
 +			defer wg.Done()
 +			for {
@@ -4591,37 +4761,46 @@ index 0000000..9acaf21
 +				if err != nil {
 +					return
 +				}
-+				settled += last
-+				last = int64(mb.Len())
++				delivered += held
++				held = int64(mb.Len())
 +				buf.ReleaseMulti(mb)
++				if giveUp {
++					select {
++					case <-stop:
++						return
++					default:
++					}
++				}
++				delivered += held
++				held = 0
 +			}
 +		}()
 +		go func() {
 +			defer wg.Done()
 +			time.Sleep(stopAfter)
-+			if closeWriter {
++			if giveUp {
++				close(stop)
++				time.Sleep(time.Millisecond)
++				reader.Interrupt()
++				return
++			}
++			if round%3 == 0 {
 +				writer.Close()
 +				return
 +			}
 +			reader.Interrupt()
 +		}()
 +		wg.Wait()
-+		cancel()
-+		time.Sleep(time.Millisecond)
-+		got := counter.value.Load()
-+		if closeWriter && got != settled+last {
-+			t.Fatalf("round %d: the stream ended cleanly after %d bytes, counted %d", round, settled+last, got)
-+		}
-+		if got != settled && got != settled+last {
-+			t.Fatalf("round %d: counted %d, the reader came back after %d bytes and held %d more", round, got, settled, last)
++		if got := counter.value.Load(); got != delivered {
++			t.Fatalf("round %d: counted %d, the reader delivered and came back after %d bytes (held %d when it gave up)", round, got, delivered, held)
 +		}
 +	}
 +}
 diff --git a/transport/pipe/reader.go b/transport/pipe/reader.go
-index 79f0ac0..d3db3b7 100644
+index 79f0ac0..9ba2eb1 100644
 --- a/transport/pipe/reader.go
 +++ b/transport/pipe/reader.go
-@@ -8,22 +8,30 @@ import (
+@@ -8,17 +8,24 @@ import (
  
  // Reader is a buf.Reader that reads content from a pipe.
  type Reader struct {
@@ -4635,7 +4814,7 @@ index 79f0ac0..d3db3b7 100644
 -	return r.pipe.ReadMultiBuffer()
 +	r.delivery.settle()
 +	mb, err := r.pipe.ReadMultiBuffer()
-+	r.observe(mb, err)
++	r.delivery.hold(mb)
 +	return mb, err
  }
  
@@ -4644,14 +4823,8 @@ index 79f0ac0..d3db3b7 100644
 -	return r.pipe.ReadMultiBufferTimeout(d)
 +	r.delivery.settle()
 +	mb, err := r.pipe.ReadMultiBufferTimeout(d)
-+	r.observe(mb, err)
++	r.delivery.hold(mb)
 +	return mb, err
  }
  
  // Interrupt implements common.Interruptible.
- func (r *Reader) Interrupt() {
- 	r.pipe.Interrupt()
-+	r.delivery.finish(false)
- }
- 
- // ReturnAnError makes ReadMultiBuffer return an error, only once.

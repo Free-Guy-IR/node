@@ -7,7 +7,7 @@ that does not exist at the pin are left out (the trackOnlineIP helper, TUN inbou
 restructured WireGuard client and server), and the pin names the online map field onlineMap.
 
 diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
-index a8abd7a..50145b9 100644
+index 781d886..f0ad2a1 100644
 --- a/app/dispatcher/default.go
 +++ b/app/dispatcher/default.go
 @@ -166,7 +166,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
@@ -25,7 +25,7 @@ index a8abd7a..50145b9 100644
  			name := "user>>>" + user.Email + ">>>traffic>>>downlink"
 -			if c, _ := stats.GetOrRegisterCounter(d.stats, name); c != nil {
 +			if c, _ := d.stats.GetOrRegisterCounter(name); c != nil {
- 				downlinkReader.CountDelivered(ctx, c)
+ 				downlinkReader.CountDelivered(c)
  			}
  		}
  
