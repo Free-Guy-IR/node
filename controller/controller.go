@@ -21,7 +21,7 @@ import (
 	"github.com/pasarguard/node/pkg/sysstats"
 )
 
-const NodeVersion = "0.6.29"
+const NodeVersion = "0.6.30"
 
 const keepAliveGrace = 5 * time.Second
 
