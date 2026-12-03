@@ -1501,7 +1501,10 @@ shipped.
   - hunks for code that does not exist at the pin are left out: the `trackOnlineIP` helper, TUN inbound stats, and the
     restructured WireGuard client and server;
   - the pin names the online map field `onlineMap`, not `onlineMaps`;
-  - the interface keeps the pin's doc comment for `UnregisterOnlineMap`.
+  - the interface keeps the pin's doc comment for `UnregisterOnlineMap`;
+  - the context of its dispatcher hunks is the speed cap patch's code, which attaches the user downlink counter to
+    the downlink pipe reader in `getLink` and counts `WrapLink`'s downlink after the write; its own changed lines are
+    the same.
 - **Test:** `TestPerUserStatsCountEveryByteOnceUnderConcurrentFirstTrafficAndReset` starts 16 connections per user at
   once through `dispatcher.WrapLink`, with a `QueryStats` reset poller running throughout. It checks that every byte is
   counted exactly once and that every IP reaches the online map, over 200 rounds under `-race`.

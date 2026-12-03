@@ -2598,14 +2598,22 @@ index 0000000..47bdfc5
 +	}
 +}
 diff --git a/proxy/http/server.go b/proxy/http/server.go
-index 0deecad..fa8327d 100644
+index 0deecad..bbc3bdc 100644
 --- a/proxy/http/server.go
 +++ b/proxy/http/server.go
-@@ -299,6 +299,9 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
+@@ -268,6 +268,7 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
+ 	responseDone := func() error {
+ 		responseReader := bufio.NewReaderSize(&buf.BufferedReader{Reader: link.Reader}, buf.Size)
+ 		response, err := readResponseAndHandle100Continue(responseReader, request, writer)
++		relayed := err == nil
+ 		if err == nil {
+ 			http_proto.RemoveHopByHopHeaders(response.Header)
+ 			if response.ContentLength >= 0 {
+@@ -299,6 +300,9 @@ func (s *Server) handlePlainHTTP(ctx context.Context, request *http.Request, wri
  		if err := response.Write(writer); err != nil {
  			return errors.New("failed to write response").Base(err).AtWarning()
  		}
-+		if delivered, ok := link.Reader.(interface{ SettleDelivered() }); ok {
++		if delivered, ok := link.Reader.(interface{ SettleDelivered() }); ok && relayed {
 +			delivered.SettleDelivered()
 +		}
  		return nil
@@ -2677,10 +2685,10 @@ index dbd81d6..bbc7ae1 100644
  	if err := buf.Copy(reader, writer, buf.UpdateActivity(timer), buf.AddToStatCounter(readCounter)); err != nil {
 diff --git a/testing/scenarios/speedcap_delivered_test.go b/testing/scenarios/speedcap_delivered_test.go
 new file mode 100644
-index 0000000..a16f7fd
+index 0000000..46a937e
 --- /dev/null
 +++ b/testing/scenarios/speedcap_delivered_test.go
-@@ -0,0 +1,528 @@
+@@ -0,0 +1,529 @@
 +//go:build linux || darwin
 +
 +package scenarios
@@ -2933,6 +2941,7 @@ index 0000000..a16f7fd
 +		if err != nil {
 +			var timeout gonet.Error
 +			if errors.As(err, &timeout) && timeout.Timeout() {
++				tcpConn.SetReadDeadline(time.Time{})
 +				return received + drainNow(tcpConn, buffer) - p.header, nil
 +			}
 +			return received - p.header, err

@@ -153,6 +153,7 @@ RUN git init -q . \
  && test "$(grep -c 'r.delivery.settle()' transport/pipe/reader.go)" = "2" \
  && test "$(grep -c 'r.delivery.hold(mb)' transport/pipe/reader.go)" = "2" \
  && grep -qF "delivered.SettleDelivered()" proxy/http/server.go \
+ && grep -qF "ok && relayed {" proxy/http/server.go \
  && git apply --verbose /patches/xray-pinned-ca-servername.patch \
  && grep -qF 'return errors.New("Pinning CA needs a valid ServerName")' transport/internet/tls/config.go \
  && grep -qF "config := tlsConfig.GetTLSConfig(tls.WithDestination(dest))" transport/internet/grpc/dial.go \
